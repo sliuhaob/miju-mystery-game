@@ -1,7 +1,7 @@
 "use client";
 
 import type Peer from "peerjs";
-import type { DataConnection } from "peerjs";
+import type { DataConnection, PeerOptions } from "peerjs";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 export type ConnectionStatus = "idle" | "connecting" | "connected" | "error";
@@ -51,6 +51,35 @@ const roles = [
   { role: "顾淮", roleDescription: "警署探员 · 正在追查失踪案", initial: "淮" },
   { role: "唐梨", roleDescription: "照相馆老板 · 留着十年前的底片", initial: "梨" },
 ];
+
+const connectionTimeoutMs = 15_000;
+
+const peerOptions: PeerOptions = {
+  debug: 1,
+  config: {
+    iceServers: [
+      { urls: "stun:stun.l.google.com:19302" },
+      { urls: "stun:openrelay.metered.ca:80" },
+      {
+        urls: "turn:openrelay.metered.ca:80",
+        username: "openrelayproject",
+        credential: "openrelayproject",
+      },
+      {
+        urls: "turn:openrelay.metered.ca:443",
+        username: "openrelayproject",
+        credential: "openrelayproject",
+      },
+      {
+        urls: "turns:openrelay.metered.ca:443?transport=tcp",
+        username: "openrelayproject",
+        credential: "openrelayproject",
+      },
+    ],
+    iceCandidatePoolSize: 6,
+    sdpSemantics: "unified-plan",
+  },
+};
 
 function nowStamp() {
   return new Date().toLocaleTimeString("zh-CN", {
@@ -112,6 +141,15 @@ export function useMultiplayerRoom() {
   const startedRef = useRef(false);
   const selfIdRef = useRef("");
   const modeRef = useRef<"idle" | "host" | "guest">("idle");
+  const connectionTimerRef = useRef<number | null>(null);
+  const connectionAttemptRef = useRef(0);
+
+  const clearConnectionTimer = useCallback(() => {
+    if (connectionTimerRef.current !== null) {
+      window.clearTimeout(connectionTimerRef.current);
+      connectionTimerRef.current = null;
+    }
+  }, []);
 
   const updatePlayers = useCallback((next: RoomPlayer[]) => {
     playersRef.current = next;
@@ -229,6 +267,8 @@ export function useMultiplayerRoom() {
   );
 
   const resetRoom = useCallback(() => {
+    connectionAttemptRef.current += 1;
+    clearConnectionTimer();
     hostConnectionRef.current?.close();
     guestConnectionsRef.current.forEach((connection) => connection.close());
     guestConnectionsRef.current.clear();
@@ -253,7 +293,7 @@ export function useMultiplayerRoom() {
     setPhaseStartedAt(0);
     setStarted(false);
     setError("");
-  }, []);
+  }, [clearConnectionTimer]);
 
   useEffect(() => {
     const guestConnections = guestConnectionsRef.current;
@@ -263,13 +303,15 @@ export function useMultiplayerRoom() {
           if (connection.open) connection.send({ type: "room-ended" } satisfies HostEvent);
         }
       }
+      clearConnectionTimer();
       peerRef.current?.destroy();
     };
-  }, []);
+  }, [clearConnectionTimer]);
 
   const hostRoom = useCallback(
     async (displayName: string) => {
       resetRoom();
+      const attempt = connectionAttemptRef.current;
       const name = safeName(displayName);
       if (!name) {
         setError("先给自己取一个昵称。");
@@ -287,10 +329,18 @@ export function useMultiplayerRoom() {
 
       try {
         const { default: PeerClient } = await import("peerjs");
-        const peer = new PeerClient(hostPeerId);
+        const peer = new PeerClient(hostPeerId, peerOptions);
         peerRef.current = peer;
+        connectionTimerRef.current = window.setTimeout(() => {
+          if (attempt !== connectionAttemptRef.current || peer.open) return;
+          setStatus("error");
+          setError("创建房间超时，请切换网络后重新创建。");
+          peer.destroy();
+        }, connectionTimeoutMs);
 
         peer.on("open", (id) => {
+          if (attempt !== connectionAttemptRef.current) return;
+          clearConnectionTimer();
           selfIdRef.current = id;
           setSelfId(id);
           const role = roles[0];
@@ -307,6 +357,10 @@ export function useMultiplayerRoom() {
         });
 
         peer.on("connection", (connection) => {
+          if (attempt !== connectionAttemptRef.current) {
+            connection.close();
+            return;
+          }
           guestConnectionsRef.current.set(connection.peer, connection);
           connection.on("data", (data) => handleClientEvent(connection, data));
           connection.on("close", () => {
@@ -320,6 +374,8 @@ export function useMultiplayerRoom() {
         });
 
         peer.on("error", (peerError) => {
+          if (attempt !== connectionAttemptRef.current) return;
+          clearConnectionTimer();
           setStatus("error");
           setError(
             peerError.type === "unavailable-id"
@@ -332,12 +388,13 @@ export function useMultiplayerRoom() {
         setError("浏览器无法加载联机组件，请刷新页面重试。");
       }
     },
-    [broadcast, handleClientEvent, resetRoom, updatePlayers],
+    [broadcast, clearConnectionTimer, handleClientEvent, resetRoom, updatePlayers],
   );
 
   const joinRoom = useCallback(
     async (codeInput: string, displayName: string) => {
       resetRoom();
+      const attempt = connectionAttemptRef.current;
       const code = safeRoomCode(codeInput);
       const name = safeName(displayName);
       if (code.length !== 6) {
@@ -358,23 +415,35 @@ export function useMultiplayerRoom() {
 
       try {
         const { default: PeerClient } = await import("peerjs");
-        const peer = new PeerClient();
+        const peer = new PeerClient(peerOptions);
         peerRef.current = peer;
 
         peer.on("open", (id) => {
+          if (attempt !== connectionAttemptRef.current) return;
           selfIdRef.current = id;
           setSelfId(id);
           const connection = peer.connect(peerIdForRoom(code), {
             reliable: true,
             metadata: { name },
           });
+          let connectionTimedOut = false;
           hostConnectionRef.current = connection;
+          connectionTimerRef.current = window.setTimeout(() => {
+            if (attempt !== connectionAttemptRef.current || connection.open) return;
+            connectionTimedOut = true;
+            setStatus("error");
+            setError("连接超时。请确认房主页面保持打开，然后切换 Wi-Fi/蜂窝网络再重试。");
+            connection.close();
+          }, connectionTimeoutMs);
 
           connection.on("open", () => {
+            if (attempt !== connectionAttemptRef.current) return;
+            clearConnectionTimer();
             setStatus("connected");
             connection.send({ type: "join", name } satisfies ClientEvent);
           });
           connection.on("data", (data) => {
+            if (attempt !== connectionAttemptRef.current) return;
             if (!isHostEvent(data)) return;
             if (data.type === "room-full") {
               setStatus("error");
@@ -401,16 +470,23 @@ export function useMultiplayerRoom() {
             setStarted(snapshot.started);
           });
           connection.on("close", () => {
+            if (attempt !== connectionAttemptRef.current) return;
+            clearConnectionTimer();
+            if (connectionTimedOut) return;
             setStatus("error");
             setError("与房主的连接已断开，请确认房主页面仍然打开。");
           });
           connection.on("error", () => {
+            if (attempt !== connectionAttemptRef.current) return;
+            clearConnectionTimer();
             setStatus("error");
             setError("无法加入房间，请确认房间码和房主状态。");
           });
         });
 
         peer.on("error", (peerError) => {
+          if (attempt !== connectionAttemptRef.current) return;
+          clearConnectionTimer();
           setStatus("error");
           setError(
             peerError.type === "peer-unavailable"
@@ -423,7 +499,7 @@ export function useMultiplayerRoom() {
         setError("浏览器无法加载联机组件，请刷新页面重试。");
       }
     },
-    [resetRoom],
+    [clearConnectionTimer, resetRoom],
   );
 
   const setReady = useCallback(

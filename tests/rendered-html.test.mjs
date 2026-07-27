@@ -49,8 +49,11 @@ test("includes real-time room and invite-link implementation", async () => {
   assert.match(roomHook, /peer\.connect/);
   assert.match(roomHook, /type:\s*"sync"/);
   assert.match(roomHook, /type:\s*"ready"/);
+  assert.match(roomHook, /turns:openrelay\.metered\.ca:443/);
+  assert.match(roomHook, /connectionTimeoutMs = 15_000/);
   assert.match(roomHook, /searchParams\.set\("room", roomCode\)/);
   assert.match(page, /复制邀请链接/);
+  assert.match(page, /重新连接/);
   assert.match(page, /房主需保持页面打开/);
   assert.match(css, /\.connection-banner/);
   assert.doesNotMatch(page, /MIST-0713/);

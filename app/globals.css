@@ -1345,8 +1345,23 @@ footer > span {
   flex: none;
 }
 
+.connection-copy {
+  flex: 1;
+  line-height: 1.55;
+}
+
 .connection-banner.status-error {
   color: #b77a73;
+}
+
+.connection-retry {
+  flex: none;
+  padding: 6px 9px;
+  color: #c9b3a9;
+  font-size: 9px;
+  cursor: pointer;
+  background: #271b19;
+  border: 1px solid #5b3833;
 }
 
 .setup-section h3,
