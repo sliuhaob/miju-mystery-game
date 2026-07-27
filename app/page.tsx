@@ -5,143 +5,27 @@ import {
   ArrowRight,
   BookOpen,
   Check,
-  ChevronDown,
   CircleHelp,
   Clock3,
   Copy,
   Eye,
   Fingerprint,
-  Headphones,
   LockKeyhole,
   Menu,
   MessageCircleMore,
-  Mic2,
   Play,
   Search,
   Share2,
   ShieldCheck,
   Sparkles,
   Timer,
-  UserRound,
   UsersRound,
   Vote,
   X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { caseInfo, cluePool, phaseDurations, phases, truth } from "./caseData";
 import { useMultiplayerRoom } from "./useMultiplayerRoom";
-
-type ScriptItem = {
-  id: string;
-  title: string;
-  subtitle: string;
-  players: number;
-  duration: string;
-  difficulty: string;
-  type: string;
-  blurb: string;
-  tone: string;
-};
-
-const scripts: ScriptItem[] = [
-  {
-    id: "fog",
-    title: "雾港来信",
-    subtitle: "民国 · 本格推理",
-    players: 6,
-    duration: "4小时",
-    difficulty: "进阶",
-    type: "硬核",
-    blurb: "一封迟到十年的遗书，把六位故人重新召回雾港。钟声响起前，找出被潮水掩埋的真相。",
-    tone: "fog",
-  },
-  {
-    id: "last-train",
-    title: "零点末班车",
-    subtitle: "都市 · 封闭空间",
-    players: 5,
-    duration: "3.5小时",
-    difficulty: "适中",
-    type: "还原",
-    blurb: "末班地铁驶入不存在的第十三站。车上的每个人，都收到了一张写着自己死期的车票。",
-    tone: "train",
-  },
-  {
-    id: "red-ink",
-    title: "红墨水",
-    subtitle: "校园 · 情感推理",
-    players: 6,
-    duration: "3小时",
-    difficulty: "新手",
-    type: "情感",
-    blurb: "毕业十年后的同学会，一本被涂改的纪念册，让所有人再次面对那场无人承认的意外。",
-    tone: "ink",
-  },
-];
-
-const phases = [
-  {
-    label: "开场",
-    title: "雾港，1937",
-    text: "轮船的汽笛划破夜色。你们在旧海关仓库醒来，桌上放着一封沾了海水的信。请各位确认自己的身份，记住：有些记忆只属于你。",
-    action: "领取我的身份",
-  },
-  {
-    label: "读本",
-    title: "被剪去的十年",
-    text: "请阅读你的第一幕故事。你可以隐瞒秘密，但不能编造剧本之外的事实。阅读完成后，我会开启第一轮搜证。",
-    action: "我已读完 · 开始搜证",
-  },
-  {
-    label: "搜证",
-    title: "第一轮搜证",
-    text: "仓库、旧码头与钟楼已经开放。每人有两次搜证机会。选择区域后，我会把线索私密发送给你。",
-    action: "结束搜证 · 公开线索",
-  },
-  {
-    label: "公聊",
-    title: "线索公开",
-    text: "所有人已完成搜证。请决定哪些线索要公开，并围绕 22:40 的枪声展开讨论。你们有十二分钟。",
-    action: "讨论完毕 · 进入投票",
-  },
-  {
-    label: "投票",
-    title: "最后指认",
-    text: "潮水正在上涨。请在倒计时结束前完成指认；得票最高者将面对最终质询。平票时，我会自动加开一轮辩护。",
-    action: "提交我的投票",
-  },
-  {
-    label: "复盘",
-    title: "真相，浮出水面",
-    text: "六张车票、两封遗书、一次被伪造的潮汐记录。你们已经拼出了最后的答案。现在，请听我讲完雾港真正的故事。",
-    action: "揭晓完整真相",
-  },
-  {
-    label: "落幕",
-    title: "海雾散去之后",
-    text: "凶手是许雾生。他利用旧钟楼慢了二十分钟的机械钟制造不在场证明，却忽略了港务日志记录的是电报时间。你们成功找到了真凶。",
-    action: "再开一局",
-  },
-];
-
-const cluePool = [
-  {
-    tag: "关键物证",
-    title: "停摆的怀表",
-    text: "表针停在 22:40，后盖刻着“给 W”。表壳内侧有新鲜的盐结晶。",
-  },
-  {
-    tag: "人物关系",
-    title: "烧焦的合影",
-    text: "照片上共有七人。被撕掉的人影旁，仍留着半枚警校徽章。",
-  },
-  {
-    tag: "时间线",
-    title: "港务值班簿",
-    text: "当夜 22:20，雾笛因电路故障提前鸣响；记录使用的是标准电报时间。",
-  },
-];
-
-const phaseDurations = [11 * 60 + 38, 11 * 60 + 38, 11 * 60 + 38, 12 * 60, 5 * 60, 8 * 60, 0];
 
 function Brand() {
   return (
@@ -172,11 +56,12 @@ function PrimaryButton({
 export default function Home() {
   const room = useMultiplayerRoom();
   const [view, setView] = useState<"home" | "setup" | "game">("home");
-  const [selectedScript, setSelectedScript] = useState(scripts[0]);
+  const selectedScript = caseInfo;
   const [menuOpen, setMenuOpen] = useState(false);
   const [seconds, setSeconds] = useState(phaseDurations[0]);
-  const [revealedClues, setRevealedClues] = useState<number[]>([0]);
-  const [activeClue, setActiveClue] = useState(0);
+  const [activeClue, setActiveClue] = useState("");
+  const [roleBookOpen, setRoleBookOpen] = useState(false);
+  const [selectedVote, setSelectedVote] = useState("");
   const [question, setQuestion] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [joinCode, setJoinCode] = useState("");
@@ -185,6 +70,16 @@ export default function Home() {
   const messageEnd = useRef<HTMLDivElement>(null);
   const phase = room.phase;
   const messages = room.messages;
+  const revealedClueIds = room.self?.clueIds ?? [];
+  const revealedClues = cluePool.filter((clue) => revealedClueIds.includes(clue.id));
+  const activeClueItem =
+    cluePool.find((clue) => clue.id === activeClue && revealedClueIds.includes(clue.id)) ??
+    revealedClues[0];
+  const currentSearchRound = phase === 2 ? 1 : phase === 4 ? 2 : null;
+  const searchesUsed = currentSearchRound
+    ? revealedClues.filter((clue) => clue.round === currentSearchRound).length
+    : 0;
+  const allVotesSubmitted = room.votesSubmitted === selectedScript.players;
 
   useEffect(() => {
     const invitedRoom = new URLSearchParams(window.location.search).get("room");
@@ -233,6 +128,12 @@ export default function Home() {
     messageEnd.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
   }, [messages]);
 
+  useEffect(() => {
+    if (activeClueItem || revealedClues.length === 0) return;
+    const timer = window.setTimeout(() => setActiveClue(revealedClues[0].id), 0);
+    return () => window.clearTimeout(timer);
+  }, [activeClueItem, revealedClues]);
+
   const formattedTime = useMemo(() => {
     const minutes = Math.floor(seconds / 60)
       .toString()
@@ -241,8 +142,7 @@ export default function Home() {
     return `${minutes}:${secs}`;
   }, [seconds]);
 
-  function startSetup(script = scripts[0]) {
-    setSelectedScript(script);
+  function startSetup() {
     setView("setup");
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
@@ -253,12 +153,13 @@ export default function Home() {
   }
 
   function advancePhase() {
-    if (phase === 6) {
+    if (phase === 7) {
       room.leaveRoom();
       setView("home");
       window.history.replaceState({}, "", window.location.pathname);
       return;
     }
+    if (phase === 6 && !allVotesSubmitted) return;
     const next = phase + 1;
     room.advancePhase(next, phases[next].text);
   }
@@ -294,6 +195,16 @@ export default function Home() {
     room.leaveRoom();
     setView("home");
     window.history.replaceState({}, "", window.location.pathname);
+  }
+
+  function publishClue() {
+    if (!activeClueItem) return;
+    room.sendChat(`【公开线索·${activeClueItem.title}】${activeClueItem.text} ${activeClueItem.detail}`);
+  }
+
+  function submitVote() {
+    if (!selectedVote || room.self?.hasVoted) return;
+    room.submitVote(selectedVote);
   }
 
   if (view === "setup") {
@@ -481,28 +392,6 @@ export default function Home() {
                   </div>
                 </div>
 
-                {room.mode === "host" && (
-                  <div className="setup-options">
-                    <label>
-                      <span>主持模式</span>
-                      <select defaultValue="immersive" aria-label="主持模式">
-                        <option value="immersive">沉浸模式 · 推荐</option>
-                        <option value="fast">快速模式</option>
-                        <option value="guide">新手引导模式</option>
-                      </select>
-                      <ChevronDown size={16} />
-                    </label>
-                    <label>
-                      <span>语音旁白</span>
-                      <select defaultValue="crow" aria-label="语音旁白">
-                        <option value="crow">乌鸦 · 低沉男声</option>
-                        <option value="moon">月白 · 清冷女声</option>
-                      </select>
-                      <ChevronDown size={16} />
-                    </label>
-                  </div>
-                )}
-
                 {room.mode === "guest" && room.self && (
                   <button
                     className={room.self.ready ? "ready-button active" : "ready-button"}
@@ -521,13 +410,17 @@ export default function Home() {
                     >
                       <Play size={16} fill="currentColor" />
                       {room.players.length < 2
-                        ? "至少邀请 1 位朋友"
+                        ? `还需 ${selectedScript.players - room.players.length} 位玩家`
                         : room.canStart
                           ? "请主持人开场"
-                          : "等待所有玩家准备"}
+                          : room.players.length < selectedScript.players
+                            ? `还需 ${selectedScript.players - room.players.length} 位玩家`
+                            : "等待所有玩家准备"}
                     </PrimaryButton>
                     {!room.canStart && (
-                      <p className="start-requirement">所有朋友点击“我已准备”后，房主即可开场。</p>
+                      <p className="start-requirement">
+                        《雾港来信》是固定六人本；六人到齐并全部准备后才能开场。
+                      </p>
                     )}
                   </>
                 )}
@@ -555,7 +448,7 @@ export default function Home() {
               {selectedScript.title} · {room.roomCode}
             </span>
           </div>
-          <div className="phase-progress" aria-label={`游戏进度 ${phase + 1}/7`}>
+          <div className="phase-progress" aria-label={`游戏进度 ${phase + 1}/${phases.length}`}>
             {phases.map((item, index) => (
               <span
                 key={item.label}
@@ -564,11 +457,11 @@ export default function Home() {
             ))}
           </div>
           <div className="game-actions">
-            <button className="sound-button">
-              <Headphones size={16} />
-              音效已开启
-            </button>
-            <button className="icon-button" aria-label="帮助">
+            <button
+              className="icon-button"
+              onClick={() => setRoleBookOpen(true)}
+              aria-label="查看规则与角色本"
+            >
               <CircleHelp size={18} />
             </button>
           </div>
@@ -609,7 +502,9 @@ export default function Home() {
                     <div>
                       <strong>{player.name}</strong>
                       <small>
-                        {player.id === room.self?.id ? player.role : "身份未公开"}
+                        {player.id === room.self?.id || phase === 7
+                          ? player.role
+                          : "身份未公开"}
                       </small>
                     </div>
                     {player.id === room.self?.id ? (
@@ -629,7 +524,7 @@ export default function Home() {
               </div>
               <strong>{room.self?.role ?? "等待主持人分配"}</strong>
               <p>{room.self?.roleDescription ?? "你的身份只会显示在自己的设备上。"}</p>
-              <button>查看完整角色本</button>
+              <button onClick={() => setRoleBookOpen(true)}>查看完整角色本</button>
             </div>
           </aside>
 
@@ -640,7 +535,7 @@ export default function Home() {
                 <i className="host-live" />
               </div>
               <div>
-                <span className="eyebrow">AI 主持人</span>
+                <span className="eyebrow">自动主持人</span>
                 <h2>乌鸦</h2>
               </div>
               <span className="voice-status">
@@ -670,35 +565,102 @@ export default function Home() {
                     <span>{message.stamp}</span>
                   </div>
                   <p>{message.text}</p>
-                  {message.speaker === "host" && (
-                    <button className="replay-button">
-                      <Mic2 size={14} />
-                      重听旁白
-                    </button>
-                  )}
                 </div>
               ))}
               <div ref={messageEnd} />
             </div>
 
+            {phase === 7 && (
+              <section className="truth-board">
+                <span className="eyebrow">CASE CLOSED · 完整复盘</span>
+                <div className={room.solved ? "verdict solved" : "verdict missed"}>
+                  <strong>{room.solved ? "指认成功" : "真凶逃过了最高票"}</strong>
+                  <span>
+                    真凶：{truth.murderer} · {truth.summary}
+                  </span>
+                </div>
+                <div className="vote-results">
+                  {room.voteResults.map((result) => (
+                    <div key={result.targetId}>
+                      <span>{result.name} · {result.role}</span>
+                      <strong>{result.votes} 票</strong>
+                    </div>
+                  ))}
+                </div>
+                <h3>案件还原</h3>
+                <ol>
+                  {truth.reconstruction.map((paragraph) => (
+                    <li key={paragraph}>{paragraph}</li>
+                  ))}
+                </ol>
+                <div className="proof-grid">
+                  {truth.proof.map((proof) => (
+                    <p key={proof}>{proof}</p>
+                  ))}
+                </div>
+              </section>
+            )}
+
             <div className="host-controls">
-              {phase === 2 && (
-                <div className="location-picks">
-                  {["旧码头", "钟楼", "海关仓库"].map((location, index) => (
+              {currentSearchRound && (
+                <div className="search-panel">
+                  <div className="search-status">
+                    <span>第 {currentSearchRound} 轮搜证</span>
+                    <strong>{searchesUsed}/2 次</strong>
+                  </div>
+                  <div className="location-picks">
+                    {cluePool
+                      .filter((clue) => clue.round === currentSearchRound)
+                      .map((clue) => {
+                        const picked = revealedClueIds.includes(clue.id);
+                        return (
                     <button
-                      key={location}
-                      className={revealedClues.includes(index) ? "picked" : ""}
-                      onClick={() =>
-                        setRevealedClues((current) =>
-                          current.includes(index) ? current : [...current, index],
-                        )
-                      }
+                      key={clue.id}
+                      className={picked ? "picked" : ""}
+                      onClick={() => room.searchClue(clue.id)}
+                      disabled={!picked && searchesUsed >= 2}
                     >
                       <Search size={15} />
-                      {location}
-                      {revealedClues.includes(index) && <Check size={14} />}
+                      <span>{clue.location}</span>
+                      {picked && <Check size={14} />}
                     </button>
-                  ))}
+                        );
+                      })}
+                  </div>
+                </div>
+              )}
+              {phase === 6 && (
+                <div className="vote-panel">
+                  <div className="vote-heading">
+                    <div>
+                      <span className="eyebrow">SECRET BALLOT</span>
+                      <h3>选择你指认的凶手</h3>
+                    </div>
+                    <strong>{room.votesSubmitted}/6 已投</strong>
+                  </div>
+                  <div className="suspect-grid">
+                    {room.players
+                      .filter((player) => player.id !== room.self?.id)
+                      .map((player) => (
+                        <button
+                          key={player.id}
+                          className={selectedVote === player.id ? "selected" : ""}
+                          onClick={() => setSelectedVote(player.id)}
+                          disabled={room.self?.hasVoted}
+                        >
+                          <span>{player.initial}</span>
+                          <strong>{player.name}</strong>
+                        </button>
+                      ))}
+                  </div>
+                  <button
+                    className="submit-vote"
+                    onClick={submitVote}
+                    disabled={!selectedVote || room.self?.hasVoted}
+                  >
+                    <Vote size={16} />
+                    {room.self?.hasVoted ? "你的投票已封存" : "确认提交，不可更改"}
+                  </button>
                 </div>
               )}
               <div className="ask-row">
@@ -714,9 +676,14 @@ export default function Home() {
                 </button>
               </div>
               {room.mode === "host" ? (
-                <PrimaryButton onClick={advancePhase} className="game-primary">
-                  {phase === 4 && <Vote size={16} />}
-                  {phases[phase].action}
+                <PrimaryButton
+                  onClick={advancePhase}
+                  className={`game-primary ${phase === 6 && !allVotesSubmitted ? "disabled-button" : ""}`}
+                >
+                  {phase === 6 && <Vote size={16} />}
+                  {phase === 6 && !allVotesSubmitted
+                    ? `等待全员投票 · ${room.votesSubmitted}/6`
+                    : phases[phase].action}
                 </PrimaryButton>
               ) : (
                 <div className="guest-waiting">
@@ -733,40 +700,36 @@ export default function Home() {
                 <span className="eyebrow">PRIVATE</span>
                 <h3>我的线索簿</h3>
               </div>
-              <span>{revealedClues.length}/3</span>
+              <span>{revealedClues.length}/4</span>
             </div>
             <div className="clue-tabs">
-              {cluePool.map((clue, index) => (
+              {revealedClues.map((clue, index) => (
                 <button
-                  key={clue.title}
-                  className={activeClue === index ? "active" : ""}
-                  onClick={() => setActiveClue(index)}
-                  disabled={!revealedClues.includes(index)}
-                  aria-label={revealedClues.includes(index) ? clue.title : `未解锁线索 ${index + 1}`}
+                  key={clue.id}
+                  className={activeClueItem?.id === clue.id ? "active" : ""}
+                  onClick={() => setActiveClue(clue.id)}
+                  aria-label={clue.title}
                 >
-                  {revealedClues.includes(index) ? index + 1 : <LockKeyhole size={13} />}
+                  {index + 1}
                 </button>
               ))}
             </div>
 
-            {revealedClues.includes(activeClue) ? (
+            {activeClueItem ? (
               <article className="clue-paper">
                 <div className="clue-stamp">机密</div>
-                <span>{cluePool[activeClue].tag}</span>
-                <h2>{cluePool[activeClue].title}</h2>
+                <span>{activeClueItem.tag}</span>
+                <h2>{activeClueItem.title}</h2>
                 <div className="clue-sketch">
                   <Clock3 size={46} strokeWidth={1} />
-                  <span>22:40</span>
+                  <span>{activeClueItem.mark}</span>
                 </div>
-                <p>{cluePool[activeClue].text}</p>
+                <p>{activeClueItem.text}</p>
+                <p className="clue-detail">{activeClueItem.detail}</p>
                 <div className="clue-actions">
-                  <button>
+                  <button onClick={publishClue}>
                     <Eye size={15} />
                     公开线索
-                  </button>
-                  <button>
-                    <BookOpen size={15} />
-                    记笔记
                   </button>
                 </div>
               </article>
@@ -787,6 +750,61 @@ export default function Home() {
             </div>
           </aside>
         </div>
+
+        {roleBookOpen && room.self && (
+          <div className="role-book-backdrop" role="presentation">
+            <section className="role-book" role="dialog" aria-modal="true" aria-label="我的完整角色本">
+              <button
+                className="role-book-close"
+                onClick={() => setRoleBookOpen(false)}
+                aria-label="关闭角色本"
+              >
+                <X size={18} />
+              </button>
+              <span className="eyebrow">PRIVATE DOSSIER · 仅你可见</span>
+              <h2>{room.self.role}</h2>
+              <p className="role-subtitle">{room.self.roleDescription}</p>
+              <div className="role-book-section">
+                <h3>公开身份</h3>
+                <p>{room.self.publicProfile}</p>
+              </div>
+              <div className="role-book-section">
+                <h3>第一幕 · 你所知道的事</h3>
+                <p>{room.self.openingScript}</p>
+              </div>
+              <div className="role-book-section secret-section">
+                <h3>绝密信息</h3>
+                <p>{room.self.secret}</p>
+              </div>
+              <div className="role-book-columns">
+                <div className="role-book-section">
+                  <h3>个人任务</h3>
+                  <ul>
+                    {room.self.objectives?.map((objective) => (
+                      <li key={objective}>{objective}</li>
+                    ))}
+                  </ul>
+                </div>
+                <div className="role-book-section">
+                  <h3>今晚时间线</h3>
+                  <ul>
+                    {room.self.timeline?.map((event) => (
+                      <li key={event}>{event}</li>
+                    ))}
+                  </ul>
+                </div>
+              </div>
+              <div className={`role-book-section second-act ${phase >= 4 ? "unlocked" : ""}`}>
+                <h3>第二幕补充</h3>
+                <p>
+                  {phase >= 4
+                    ? room.self.secondAct
+                    : "第二轮搜证开启后解锁。请先完成第一幕阅读与首轮讨论。"}
+                </p>
+              </div>
+            </section>
+          </div>
+        )}
       </main>
     );
   }
@@ -797,10 +815,10 @@ export default function Home() {
         <Brand />
         <nav className={menuOpen ? "nav-open" : ""} aria-label="主导航">
           <a href="#scripts" onClick={() => setMenuOpen(false)}>
-            精选剧本
+            剧本详情
           </a>
           <a href="#host" onClick={() => setMenuOpen(false)}>
-            AI 主持
+            自动主持
           </a>
           <a href="#how" onClick={() => setMenuOpen(false)}>
             怎么玩
@@ -826,14 +844,14 @@ export default function Home() {
 
       <section className="hero">
         <div className="hero-copy">
-          <span className="eyebrow">在线剧本杀 · AI 全程主持</span>
+          <span className="eyebrow">在线剧本杀 · 固定六人完整本</span>
           <h1>
             今晚，<em>谁</em>在说谎？
           </h1>
           <p>
             不用等主持人，不必翻流程本。从角色分配到线索搜证，
             <br />
-            乌鸦会把控节奏、回答规则，并陪你们走到真相。
+            乌鸦会按完整流程控场、隔离私密信息，并陪你们走到真相。
           </p>
           <div className="hero-actions">
             <PrimaryButton onClick={() => startSetup()}>
@@ -841,16 +859,16 @@ export default function Home() {
               即刻开局
             </PrimaryButton>
             <a className="secondary-link" href="#scripts">
-              浏览全部剧本
+              查看剧本详情
               <ArrowRight size={16} />
             </a>
           </div>
           <div className="trust-row">
             <span>
-              <UsersRound size={17} /> 3–8 人在线畅玩
+              <UsersRound size={17} /> 固定 6 人完整体验
             </span>
             <span>
-              <Mic2 size={17} /> 沉浸式语音旁白
+              <BookOpen size={17} /> 6 份独立角色本
             </span>
             <span>
               <ShieldCheck size={17} /> 私密线索隔离
@@ -870,7 +888,7 @@ export default function Home() {
             <div className="poster-seal">谜局<br />独家</div>
             <div className="poster-footer">
               <span>6人</span>
-              <span>4小时</span>
+              <span>3–4小时</span>
               <span>进阶</span>
             </div>
           </div>
@@ -878,7 +896,7 @@ export default function Home() {
             <span>本周热门</span>
             <p>“当潮水退去，每个人都留下了无法解释的脚印。”</p>
           </div>
-          <button className="round-play" onClick={() => startSetup(scripts[0])} aria-label="开始雾港来信">
+          <button className="round-play" onClick={() => startSetup()} aria-label="开始雾港来信">
             <Play size={20} fill="currentColor" />
           </button>
         </div>
@@ -888,49 +906,51 @@ export default function Home() {
         <div className="section-heading">
           <div>
             <span className="eyebrow">CURATED STORIES</span>
-            <h2>今晚，挑一个故事</h2>
+            <h2>今晚，只讲好一个故事</h2>
           </div>
-          <p>每个剧本都经过专业主持人校对，线索、节奏与复盘完整可玩。</p>
+          <p>没有剧本列表，没有试玩章节。《雾港来信》从入局到复盘完整开放。</p>
         </div>
 
-        <div className="script-grid">
-          {scripts.map((script, index) => (
-            <article className="script-card" key={script.id}>
-              <div className={`script-art art-${script.tone}`}>
-                <span className="script-count">0{index + 1}</span>
-                <span className="vertical-type">{script.subtitle}</span>
-                <h3>{script.title}</h3>
-                <Fingerprint size={54} strokeWidth={0.7} />
-              </div>
-              <div className="script-info">
-                <div className="tag-row">
-                  <span>{script.type}</span>
-                  <span>{script.difficulty}</span>
-                </div>
-                <p>{script.blurb}</p>
-                <div className="card-meta">
-                  <span>
-                    <UserRound size={15} /> {script.players}人
-                  </span>
-                  <span>
-                    <Clock3 size={15} /> {script.duration}
-                  </span>
-                  <button onClick={() => startSetup(script)} aria-label={`开始${script.title}`}>
-                    <ArrowRight size={18} />
-                  </button>
-                </div>
-              </div>
-            </article>
-          ))}
-        </div>
+        <article className="single-case-card">
+          <div className={`script-art art-${selectedScript.tone}`}>
+            <span className="script-count">CASE 01</span>
+            <span className="vertical-type">{selectedScript.subtitle}</span>
+            <h3>雾港<br />来信</h3>
+            <Fingerprint size={66} strokeWidth={0.7} />
+          </div>
+          <div className="single-case-copy">
+            <div className="tag-row">
+              <span>{selectedScript.type}</span>
+              <span>{selectedScript.difficulty}</span>
+              <span>固定六人</span>
+            </div>
+            <h3>一桩密室枪杀案，两只相差二十分钟的钟</h3>
+            <p>{selectedScript.blurb}</p>
+            <div className="case-facts">
+              <div><strong>6</strong><span>份完整角色本</span></div>
+              <div><strong>12</strong><span>条双轮线索</span></div>
+              <div><strong>8</strong><span>个主持环节</span></div>
+              <div><strong>4</strong><span>项闭环证据</span></div>
+            </div>
+            <ul className="case-promises">
+              <li><Check size={15} /> 凶手视角、平民秘密与个人任务全部独立</li>
+              <li><Check size={15} /> 时间诡计、凶器、密室路径和动机均有证据支撑</li>
+              <li><Check size={15} /> 全员匿名投票，按真实票型判定破案或误判</li>
+            </ul>
+            <PrimaryButton onClick={() => startSetup()}>
+              <Play size={16} fill="currentColor" />
+              创建《雾港来信》房间
+            </PrimaryButton>
+          </div>
+        </article>
       </section>
 
       <section className="host-section" id="host">
         <div className="host-copy">
           <span className="eyebrow">YOUR PRIVATE GAME MASTER</span>
-          <h2>一个真正懂游戏的主持人</h2>
+          <h2>一个熟悉完整流程的自动主持人</h2>
           <p>
-            乌鸦不只是念台词。它会识别游戏进度、控制信息边界，在你们卡住时给出不剧透的提示。
+            乌鸦按八个环节控制节奏、隔离角色本和私密线索，并在每轮给出不剧透的规则提示。
           </p>
           <div className="host-features">
             <div>
@@ -971,7 +991,7 @@ export default function Home() {
               <i className="host-live" />
             </div>
             <div>
-              <small>AI GAME MASTER</small>
+              <small>DIGITAL GAME MASTER</small>
               <strong>主持人 · 乌鸦</strong>
             </div>
             <span className="console-live">
@@ -1013,9 +1033,9 @@ export default function Home() {
         </div>
         <div className="steps">
           {[
-            ["01", "选一个故事", "从本格、还原到情感本，按人数与时长快速筛选。"],
-            ["02", "邀请你的朋友", "分享房间码，朋友用手机或电脑即可加入。"],
-            ["03", "交给主持人", "角色、线索、计时与复盘，全程自动完成。"],
+            ["01", "凑齐六位玩家", "《雾港来信》固定六人，每个人都会随机获得一份独立角色本。"],
+            ["02", "分享房间链接", "朋友用手机或电脑加入，六人准备后由房主统一开场。"],
+            ["03", "完成完整推理", "两轮搜证、公开讨论、全员投票与真相复盘按流程自动同步。"],
           ].map(([number, title, text]) => (
             <article key={number}>
               <span>{number}</span>
@@ -1033,7 +1053,7 @@ export default function Home() {
         <div>
           <span className="eyebrow">TONIGHT AT MIJU</span>
           <h2>人齐了，故事就开始。</h2>
-          <p>本周新玩家可免费体验《雾港来信》第一幕。</p>
+          <p>六份角色本、十二条线索与完整真相现已全部开放。</p>
         </div>
         <PrimaryButton onClick={() => startSetup()}>创建免费房间</PrimaryButton>
       </section>
