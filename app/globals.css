@@ -1228,6 +1228,64 @@ footer > span {
   line-height: 1.8;
 }
 
+.join-form {
+  margin-top: 28px;
+}
+
+.join-form label {
+  display: block;
+  margin-top: 13px;
+}
+
+.join-form label > span {
+  display: block;
+  margin-bottom: 7px;
+  color: #756d63;
+  font-size: 9px;
+  letter-spacing: 0.08em;
+}
+
+.join-form input {
+  width: 100%;
+  height: 48px;
+  padding: 0 14px;
+  color: #d2c6b6;
+  font-size: 12px;
+  outline: none;
+  background: #161412;
+  border: 1px solid #37312b;
+}
+
+.join-form input:focus {
+  border-color: #77504a;
+  box-shadow: 0 0 0 3px rgba(114, 44, 39, 0.09);
+}
+
+.join-form input::placeholder {
+  color: #5f5850;
+}
+
+.join-switch {
+  display: block;
+  margin: 14px auto 0;
+  padding: 5px;
+  color: #847a6d;
+  font-size: 9px;
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+}
+
+.join-switch:hover {
+  color: #b8a998;
+}
+
+.connection-error {
+  margin: 12px 0 0;
+  color: #b77a73;
+  font-size: 10px;
+}
+
 .room-code {
   display: flex;
   align-items: center;
@@ -1254,6 +1312,7 @@ footer > span {
 }
 
 .room-code button {
+  display: grid;
   min-width: 48px;
   min-height: 32px;
   color: #aa9e8d;
@@ -1261,6 +1320,33 @@ footer > span {
   cursor: pointer;
   background: transparent;
   border: 1px solid #453d35;
+  place-items: center;
+}
+
+.invite-actions {
+  display: flex;
+  gap: 7px;
+}
+
+.invite-actions button {
+  min-width: 38px;
+}
+
+.connection-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: -18px 0 23px;
+  color: #80786d;
+  font-size: 9px;
+}
+
+.connection-banner .online-dot {
+  flex: none;
+}
+
+.connection-banner.status-error {
+  color: #b77a73;
 }
 
 .setup-section h3,
@@ -1344,6 +1430,23 @@ footer > span {
   box-shadow: none;
 }
 
+.empty-seat {
+  opacity: 0.48;
+  border-style: dashed;
+}
+
+.ready-mark {
+  display: grid;
+  width: 19px;
+  height: 19px;
+  margin-left: auto;
+  color: #b3c6a1;
+  background: rgba(86, 114, 70, 0.18);
+  border: 1px solid rgba(126, 153, 105, 0.3);
+  border-radius: 50%;
+  place-items: center;
+}
+
 .setup-options {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -1389,6 +1492,47 @@ footer > span {
   margin-top: 24px;
 }
 
+.disabled-button {
+  color: #736c62;
+  cursor: not-allowed;
+  background: #292522;
+  border-color: #37312d;
+  box-shadow: none;
+}
+
+.disabled-button:hover {
+  transform: none;
+  background: #292522;
+}
+
+.ready-button {
+  display: flex;
+  width: 100%;
+  min-height: 48px;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 24px;
+  color: #c2b5a4;
+  font-size: 10px;
+  cursor: pointer;
+  background: #1b1816;
+  border: 1px solid #473c34;
+}
+
+.ready-button.active {
+  color: #b8cba7;
+  background: rgba(75, 101, 61, 0.14);
+  border-color: rgba(122, 151, 99, 0.35);
+}
+
+.start-requirement {
+  margin: 9px 0 0;
+  color: #726a60;
+  font-size: 9px;
+  text-align: center;
+}
+
 .setup-note {
   display: flex;
   align-items: center;
@@ -1402,9 +1546,36 @@ footer > span {
 /* Game room */
 
 .game-shell {
+  position: relative;
   height: 100vh;
   overflow: hidden;
   background: #0d0c0b;
+}
+
+.game-connection-alert {
+  position: absolute;
+  z-index: 20;
+  top: 76px;
+  left: 50%;
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  padding: 11px 13px 11px 16px;
+  color: #d3b3ac;
+  font-size: 10px;
+  background: #2b1918;
+  border: 1px solid #623c37;
+  box-shadow: 0 12px 35px rgba(0, 0, 0, 0.38);
+  transform: translateX(-50%);
+}
+
+.game-connection-alert button {
+  padding: 6px 9px;
+  color: #d7c5b9;
+  font-size: 9px;
+  cursor: pointer;
+  background: #412421;
+  border: 1px solid #70453f;
 }
 
 .game-header {
@@ -1835,6 +2006,18 @@ footer > span {
 .game-primary {
   width: 100%;
   min-height: 43px;
+}
+
+.guest-waiting {
+  display: flex;
+  min-height: 43px;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  color: #80786e;
+  font-size: 9px;
+  background: #191715;
+  border: 1px solid #312c28;
 }
 
 .clue-heading {

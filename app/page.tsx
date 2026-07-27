@@ -8,6 +8,7 @@ import {
   ChevronDown,
   CircleHelp,
   Clock3,
+  Copy,
   Eye,
   Fingerprint,
   Headphones,
@@ -17,6 +18,7 @@ import {
   Mic2,
   Play,
   Search,
+  Share2,
   ShieldCheck,
   Sparkles,
   Timer,
@@ -26,6 +28,7 @@ import {
   X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useMultiplayerRoom } from "./useMultiplayerRoom";
 
 type ScriptItem = {
   id: string;
@@ -37,13 +40,6 @@ type ScriptItem = {
   type: string;
   blurb: string;
   tone: string;
-};
-
-type HostMessage = {
-  id: number;
-  speaker: "host" | "player";
-  text: string;
-  stamp: string;
 };
 
 const scripts: ScriptItem[] = [
@@ -80,15 +76,6 @@ const scripts: ScriptItem[] = [
     blurb: "毕业十年后的同学会，一本被涂改的纪念册，让所有人再次面对那场无人承认的意外。",
     tone: "ink",
   },
-];
-
-const players = [
-  { name: "你", role: "林晚钟", status: "已就绪", initial: "晚" },
-  { name: "阿岚", role: "许雾生", status: "思考中", initial: "雾" },
-  { name: "小川", role: "沈墨", status: "在线", initial: "墨" },
-  { name: "Nana", role: "白筠", status: "在线", initial: "筠" },
-  { name: "大宇", role: "顾淮", status: "在线", initial: "淮" },
-  { name: "橙子", role: "唐梨", status: "在线", initial: "梨" },
 ];
 
 const phases = [
@@ -154,6 +141,8 @@ const cluePool = [
   },
 ];
 
+const phaseDurations = [11 * 60 + 38, 11 * 60 + 38, 11 * 60 + 38, 12 * 60, 5 * 60, 8 * 60, 0];
+
 function Brand() {
   return (
     <div className="brand" aria-label="谜局">
@@ -181,32 +170,58 @@ function PrimaryButton({
 }
 
 export default function Home() {
+  const room = useMultiplayerRoom();
   const [view, setView] = useState<"home" | "setup" | "game">("home");
   const [selectedScript, setSelectedScript] = useState(scripts[0]);
   const [menuOpen, setMenuOpen] = useState(false);
-  const [phase, setPhase] = useState(0);
-  const [seconds, setSeconds] = useState(11 * 60 + 38);
+  const [seconds, setSeconds] = useState(phaseDurations[0]);
   const [revealedClues, setRevealedClues] = useState<number[]>([0]);
   const [activeClue, setActiveClue] = useState(0);
   const [question, setQuestion] = useState("");
+  const [displayName, setDisplayName] = useState("");
+  const [joinCode, setJoinCode] = useState("");
+  const [joinIntent, setJoinIntent] = useState(false);
   const [copied, setCopied] = useState(false);
-  const [messages, setMessages] = useState<HostMessage[]>([
-    {
-      id: 1,
-      speaker: "host",
-      text: phases[0].text,
-      stamp: "20:03",
-    },
-  ]);
   const messageEnd = useRef<HTMLDivElement>(null);
+  const phase = room.phase;
+  const messages = room.messages;
 
   useEffect(() => {
-    if (view !== "game" || phase >= 6) return;
-    const timer = window.setInterval(() => {
-      setSeconds((current) => (current > 0 ? current - 1 : 0));
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, [view, phase]);
+    const invitedRoom = new URLSearchParams(window.location.search).get("room");
+    if (!invitedRoom) return;
+    const timer = window.setTimeout(() => {
+      setJoinIntent(true);
+      setJoinCode(invitedRoom.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 6));
+      setView("setup");
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, []);
+
+  useEffect(() => {
+    if (!room.started) return;
+    const timer = window.setTimeout(() => {
+      setView("game");
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [room.started]);
+
+  useEffect(() => {
+    const updateTimer = () => {
+      if (view !== "game" || !room.phaseStartedAt || phase >= 6) {
+        setSeconds(phaseDurations[phase] ?? 0);
+      } else {
+        const elapsed = Math.floor((Date.now() - room.phaseStartedAt) / 1000);
+        setSeconds(Math.max(0, (phaseDurations[phase] ?? 0) - elapsed));
+      }
+    };
+    const immediate = window.setTimeout(updateTimer, 0);
+    const timer = window.setInterval(updateTimer, 1000);
+    return () => {
+      window.clearTimeout(immediate);
+      window.clearInterval(timer);
+    };
+  }, [view, phase, room.phaseStartedAt]);
 
   useEffect(() => {
     messageEnd.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
@@ -227,70 +242,52 @@ export default function Home() {
   }
 
   function beginGame() {
-    setPhase(0);
-    setSeconds(11 * 60 + 38);
-    setMessages([
-      {
-        id: Date.now(),
-        speaker: "host",
-        text: phases[0].text,
-        stamp: new Date().toLocaleTimeString("zh-CN", {
-          hour: "2-digit",
-          minute: "2-digit",
-        }),
-      },
-    ]);
-    setView("game");
-    window.scrollTo({ top: 0, behavior: "smooth" });
+    if (!room.canStart) return;
+    room.startGame(phases[0].text);
   }
 
   function advancePhase() {
     if (phase === 6) {
+      room.leaveRoom();
       setView("home");
-      setPhase(0);
+      window.history.replaceState({}, "", window.location.pathname);
       return;
     }
     const next = phase + 1;
-    setPhase(next);
-    setSeconds(next === 3 ? 12 * 60 : next === 4 ? 5 * 60 : 11 * 60 + 38);
-    setMessages((current) => [
-      ...current,
-      {
-        id: Date.now(),
-        speaker: "host",
-        text: phases[next].text,
-        stamp: new Date().toLocaleTimeString("zh-CN", {
-          hour: "2-digit",
-          minute: "2-digit",
-        }),
-      },
-    ]);
+    room.advancePhase(next, phases[next].text);
   }
 
   function askHost() {
     const cleanQuestion = question.trim();
     if (!cleanQuestion) return;
-    const now = new Date().toLocaleTimeString("zh-CN", {
-      hour: "2-digit",
-      minute: "2-digit",
-    });
-    setMessages((current) => [
-      ...current,
-      { id: Date.now(), speaker: "player", text: cleanQuestion, stamp: now },
-      {
-        id: Date.now() + 1,
-        speaker: "host",
-        text: "可以。这个问题不涉及剧透：你只能陈述角色明确知道的事实，但可以选择暂时不公开自己的私密动机。",
-        stamp: now,
-      },
-    ]);
+    room.sendChat(cleanQuestion);
     setQuestion("");
   }
 
-  function copyRoomCode() {
-    navigator.clipboard?.writeText("MIST-0713");
+  async function copyInvite() {
+    if (!room.inviteUrl) return;
+    await navigator.clipboard?.writeText(room.inviteUrl);
     setCopied(true);
     window.setTimeout(() => setCopied(false), 1600);
+  }
+
+  async function shareInvite() {
+    if (!room.inviteUrl) return;
+    if (navigator.share) {
+      await navigator.share({
+        title: `加入《${selectedScript.title}》`,
+        text: `来谜局一起玩剧本杀，房间码 ${room.roomCode}`,
+        url: room.inviteUrl,
+      });
+      return;
+    }
+    await copyInvite();
+  }
+
+  function leaveCurrentRoom() {
+    room.leaveRoom();
+    setView("home");
+    window.history.replaceState({}, "", window.location.pathname);
   }
 
   if (view === "setup") {
@@ -298,7 +295,10 @@ export default function Home() {
       <main className="setup-shell">
         <header className="minimal-header">
           <Brand />
-          <button className="text-button" onClick={() => setView("home")}>
+          <button
+            className="text-button"
+            onClick={() => (room.mode === "idle" ? setView("home") : leaveCurrentRoom())}
+          >
             <ArrowLeft size={16} />
             返回首页
           </button>
@@ -321,65 +321,193 @@ export default function Home() {
 
           <div className="setup-panel">
             <div className="setup-heading">
-              <span className="eyebrow">创建线上房间</span>
-              <h2>让故事，从这张桌子开始</h2>
-              <p>主持人会自动分配角色、私发线索，并按照玩家进度推进每一幕。</p>
+              <span className="eyebrow">
+                {room.mode === "idle"
+                  ? joinIntent
+                    ? "受邀加入房间"
+                    : "创建线上房间"
+                  : room.mode === "host"
+                    ? "房间已建立"
+                    : "已连接房主"}
+              </span>
+              <h2>
+                {room.mode === "idle"
+                  ? joinIntent
+                    ? "朋友正在桌边等你"
+                    : "让故事，从这张桌子开始"
+                  : "人齐之后，故事就会开场"}
+              </h2>
+              <p>
+                {room.mode === "idle"
+                  ? "输入昵称即可进入。主持人会自动分配角色、私发线索，并同步每一幕。"
+                  : "玩家列表、准备状态、聊天和游戏进度会在所有人的设备上实时同步。"}
+              </p>
             </div>
 
-            <div className="room-code">
-              <div>
-                <span>房间邀请码</span>
-                <strong>MIST-0713</strong>
+            {room.mode === "idle" ? (
+              <div className="join-form">
+                <label>
+                  <span>你的昵称</span>
+                  <input
+                    value={displayName}
+                    onChange={(event) => setDisplayName(event.target.value)}
+                    placeholder="例如：阿岚"
+                    maxLength={12}
+                    autoFocus
+                  />
+                </label>
+                {joinIntent && (
+                  <label>
+                    <span>6 位房间码</span>
+                    <input
+                      value={joinCode}
+                      onChange={(event) =>
+                        setJoinCode(
+                          event.target.value.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 6),
+                        )
+                      }
+                      placeholder="例如：7K8M2Q"
+                      maxLength={6}
+                    />
+                  </label>
+                )}
+                {room.error && <p className="connection-error">{room.error}</p>}
+                <PrimaryButton
+                  onClick={() =>
+                    joinIntent ? room.joinRoom(joinCode, displayName) : room.hostRoom(displayName)
+                  }
+                  className="wide-button"
+                >
+                  <UsersRound size={16} />
+                  {joinIntent ? "加入朋友的房间" : "创建房间并邀请朋友"}
+                </PrimaryButton>
+                {!joinIntent && (
+                  <button className="join-switch" onClick={() => setJoinIntent(true)}>
+                    已有房间码？输入邀请码加入
+                  </button>
+                )}
               </div>
-              <button onClick={copyRoomCode}>{copied ? <Check size={18} /> : "复制"}</button>
-            </div>
-
-            <div className="setup-section">
-              <div className="section-line">
-                <h3>玩家席位</h3>
-                <span>{selectedScript.players} 人本 · 已就绪 6/6</span>
-              </div>
-              <div className="seat-grid">
-                {players.map((player, index) => (
-                  <div className="seat" key={player.name}>
-                    <span className="seat-avatar">{index + 1}</span>
-                    <div>
-                      <strong>{player.name}</strong>
-                      <small>{index === 0 ? "房主" : "已加入"}</small>
-                    </div>
-                    <span className="online-dot" />
+            ) : (
+              <>
+                <div className="room-code">
+                  <div>
+                    <span>房间邀请码</span>
+                    <strong>{room.roomCode || "连接中…"}</strong>
                   </div>
-                ))}
-              </div>
-            </div>
+                  {room.mode === "host" && (
+                    <div className="invite-actions">
+                      <button onClick={copyInvite} aria-label="复制邀请链接">
+                        {copied ? <Check size={18} /> : <Copy size={18} />}
+                      </button>
+                      <button onClick={shareInvite} aria-label="分享邀请链接">
+                        <Share2 size={18} />
+                      </button>
+                    </div>
+                  )}
+                </div>
 
-            <div className="setup-options">
-              <label>
-                <span>主持模式</span>
-                <select defaultValue="immersive" aria-label="主持模式">
-                  <option value="immersive">沉浸模式 · 推荐</option>
-                  <option value="fast">快速模式</option>
-                  <option value="guide">新手引导模式</option>
-                </select>
-                <ChevronDown size={16} />
-              </label>
-              <label>
-                <span>语音旁白</span>
-                <select defaultValue="crow" aria-label="语音旁白">
-                  <option value="crow">乌鸦 · 低沉男声</option>
-                  <option value="moon">月白 · 清冷女声</option>
-                </select>
-                <ChevronDown size={16} />
-              </label>
-            </div>
+                <div className={`connection-banner status-${room.status}`}>
+                  <span className="online-dot" />
+                  {room.status === "connecting"
+                    ? "正在建立实时连接…"
+                    : room.status === "connected"
+                      ? room.mode === "host"
+                        ? "房间在线 · 复制链接发给朋友"
+                        : "已加入 · 等待房主开场"
+                      : room.error}
+                </div>
 
-            <PrimaryButton onClick={beginGame} className="wide-button">
-              <Play size={16} fill="currentColor" />
-              请主持人开场
-            </PrimaryButton>
-            <p className="setup-note">
-              <ShieldCheck size={14} /> 每位玩家仅能查看自己的角色与私密线索
-            </p>
+                <div className="setup-section">
+                  <div className="section-line">
+                    <h3>玩家席位</h3>
+                    <span>
+                      {selectedScript.players} 人本 · {room.players.length}/{selectedScript.players} 在线
+                    </span>
+                  </div>
+                  <div className="seat-grid">
+                    {room.players.map((player, index) => (
+                      <div className="seat" key={player.id}>
+                        <span className="seat-avatar">{index + 1}</span>
+                        <div>
+                          <strong>{player.name}</strong>
+                          <small>
+                            {player.isHost ? "房主" : player.ready ? "已准备" : "未准备"}
+                          </small>
+                        </div>
+                        <span className={player.ready ? "ready-mark" : "online-dot"}>
+                          {player.ready && <Check size={13} />}
+                        </span>
+                      </div>
+                    ))}
+                    {Array.from({
+                      length: Math.max(0, selectedScript.players - room.players.length),
+                    }).map((_, index) => (
+                      <div className="seat empty-seat" key={`empty-${index}`}>
+                        <span className="seat-avatar">{room.players.length + index + 1}</span>
+                        <div>
+                          <strong>等待加入</strong>
+                          <small>邀请朋友入座</small>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                {room.mode === "host" && (
+                  <div className="setup-options">
+                    <label>
+                      <span>主持模式</span>
+                      <select defaultValue="immersive" aria-label="主持模式">
+                        <option value="immersive">沉浸模式 · 推荐</option>
+                        <option value="fast">快速模式</option>
+                        <option value="guide">新手引导模式</option>
+                      </select>
+                      <ChevronDown size={16} />
+                    </label>
+                    <label>
+                      <span>语音旁白</span>
+                      <select defaultValue="crow" aria-label="语音旁白">
+                        <option value="crow">乌鸦 · 低沉男声</option>
+                        <option value="moon">月白 · 清冷女声</option>
+                      </select>
+                      <ChevronDown size={16} />
+                    </label>
+                  </div>
+                )}
+
+                {room.mode === "guest" && room.self && (
+                  <button
+                    className={room.self.ready ? "ready-button active" : "ready-button"}
+                    onClick={() => room.setReady(!room.self?.ready)}
+                  >
+                    {room.self.ready ? <Check size={17} /> : <UsersRound size={17} />}
+                    {room.self.ready ? "已准备，等待开场" : "我已准备"}
+                  </button>
+                )}
+
+                {room.mode === "host" && (
+                  <>
+                    <PrimaryButton
+                      onClick={beginGame}
+                      className={`wide-button ${room.canStart ? "" : "disabled-button"}`}
+                    >
+                      <Play size={16} fill="currentColor" />
+                      {room.players.length < 2
+                        ? "至少邀请 1 位朋友"
+                        : room.canStart
+                          ? "请主持人开场"
+                          : "等待所有玩家准备"}
+                    </PrimaryButton>
+                    {!room.canStart && (
+                      <p className="start-requirement">所有朋友点击“我已准备”后，房主即可开场。</p>
+                    )}
+                  </>
+                )}
+                <p className="setup-note">
+                  <ShieldCheck size={14} /> 房主需保持页面打开；关闭页面后房间将结束
+                </p>
+              </>
+            )}
           </div>
         </section>
       </main>
@@ -391,11 +519,13 @@ export default function Home() {
       <main className="game-shell">
         <header className="game-header">
           <div className="game-brand">
-            <button className="icon-button" onClick={() => setView("home")} aria-label="退出房间">
+            <button className="icon-button" onClick={leaveCurrentRoom} aria-label="退出房间">
               <X size={18} />
             </button>
             <Brand />
-            <span className="room-label">雾港来信 · MIST-0713</span>
+            <span className="room-label">
+              {selectedScript.title} · {room.roomCode}
+            </span>
           </div>
           <div className="phase-progress" aria-label={`游戏进度 ${phase + 1}/7`}>
             {phases.map((item, index) => (
@@ -416,6 +546,13 @@ export default function Home() {
           </div>
         </header>
 
+        {room.status === "error" && (
+          <div className="game-connection-alert" role="alert">
+            <span>{room.error}</span>
+            <button onClick={leaveCurrentRoom}>返回首页</button>
+          </div>
+        )}
+
         <div className="game-layout">
           <aside className="game-sidebar left-sidebar">
             <div className="phase-card">
@@ -431,17 +568,19 @@ export default function Home() {
             <div className="sidebar-section">
               <div className="section-line">
                 <h3>房间玩家</h3>
-                <span>6/6 在线</span>
+                <span>{room.players.length}/{selectedScript.players} 在线</span>
               </div>
               <div className="player-list">
-                {players.map((player, index) => (
-                  <div className="player-row" key={player.name}>
+                {room.players.map((player, index) => (
+                  <div className="player-row" key={player.id}>
                     <span className={`player-avatar avatar-${index}`}>{player.initial}</span>
                     <div>
                       <strong>{player.name}</strong>
-                      <small>{player.role}</small>
+                      <small>
+                        {player.id === room.self?.id ? player.role : "身份未公开"}
+                      </small>
                     </div>
-                    {index === 0 ? (
+                    {player.id === room.self?.id ? (
                       <span className="you-tag">你</span>
                     ) : (
                       <span className="online-dot" />
@@ -456,8 +595,8 @@ export default function Home() {
                 <LockKeyhole size={15} />
                 <span>我的身份</span>
               </div>
-              <strong>林晚钟</strong>
-              <p>《申报》记者 · 受邀调查港务署长失踪案</p>
+              <strong>{room.self?.role ?? "等待主持人分配"}</strong>
+              <p>{room.self?.roleDescription ?? "你的身份只会显示在自己的设备上。"}</p>
               <button>查看完整角色本</button>
             </div>
           </aside>
@@ -495,7 +634,7 @@ export default function Home() {
                   key={message.id}
                 >
                   <div className="message-meta">
-                    <strong>{message.speaker === "host" ? "主持人 · 乌鸦" : "你"}</strong>
+                    <strong>{message.sender}</strong>
                     <span>{message.stamp}</span>
                   </div>
                   <p>{message.text}</p>
@@ -535,17 +674,24 @@ export default function Home() {
                   value={question}
                   onChange={(event) => setQuestion(event.target.value)}
                   onKeyDown={(event) => event.key === "Enter" && askHost()}
-                  placeholder="有规则问题？私下问主持人…"
-                  aria-label="向主持人提问"
+                  placeholder="和大家讨论，主持人也会回应…"
+                  aria-label="发送房间消息"
                 />
                 <button onClick={askHost} aria-label="发送问题">
                   <MessageCircleMore size={18} />
                 </button>
               </div>
-              <PrimaryButton onClick={advancePhase} className="game-primary">
-                {phase === 4 && <Vote size={16} />}
-                {phases[phase].action}
-              </PrimaryButton>
+              {room.mode === "host" ? (
+                <PrimaryButton onClick={advancePhase} className="game-primary">
+                  {phase === 4 && <Vote size={16} />}
+                  {phases[phase].action}
+                </PrimaryButton>
+              ) : (
+                <div className="guest-waiting">
+                  <span className="online-dot" />
+                  等待房主推进到下一环节
+                </div>
+              )}
             </div>
           </section>
 
