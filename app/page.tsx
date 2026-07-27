@@ -207,6 +207,12 @@ export default function Home() {
   }, [room.started]);
 
   useEffect(() => {
+    if (room.mode === "idle" || room.started) return;
+    const timer = window.setTimeout(() => setView("setup"), 0);
+    return () => window.clearTimeout(timer);
+  }, [room.mode, room.started]);
+
+  useEffect(() => {
     const updateTimer = () => {
       if (view !== "game" || !room.phaseStartedAt || phase >= 6) {
         setSeconds(phaseDurations[phase] ?? 0);
@@ -418,7 +424,7 @@ export default function Home() {
                   <span className="online-dot" />
                   <span className="connection-copy">
                     {room.status === "connecting"
-                      ? "正在建立实时连接，手机网络可能需要 10–15 秒…"
+                      ? "正在连接云端房间服务器…"
                       : room.status === "connected"
                         ? room.mode === "host"
                           ? "房间在线 · 复制链接发给朋友"
@@ -526,7 +532,7 @@ export default function Home() {
                   </>
                 )}
                 <p className="setup-note">
-                  <ShieldCheck size={14} /> 房主需保持页面打开；关闭页面后房间将结束
+                  <ShieldCheck size={14} /> 房间状态已保存到云端；短暂断线或刷新可自动恢复
                 </p>
               </>
             )}

@@ -1,5 +1,13 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "entries": []
+  "entries": [
+    {
+      "idx": 0,
+      "version": "6",
+      "when": 1785157197072,
+      "tag": "0000_familiar_warlock",
+      "breakpoints": true
+    }
+  ]
 }
