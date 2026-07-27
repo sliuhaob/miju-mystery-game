@@ -1,3 +1,5 @@
+import { roles } from "./story";
+
 export const runtime = "edge";
 
 type RoomRow = {
@@ -16,6 +18,8 @@ type PlayerRow = {
   ready: number;
   is_host: number;
   role_index: number;
+  clue_ids: string;
+  vote_target: string | null;
 };
 
 type MessageRow = {
@@ -29,14 +33,20 @@ type MessageRow = {
 const roomLifetimeMs = 6 * 60 * 60 * 1000;
 let schemaReady: Promise<unknown> | undefined;
 let lastCleanupAt = 0;
-const roles = [
-  { role: "林晚钟", roleDescription: "《申报》记者 · 受邀调查港务署长失踪案", initial: "晚" },
-  { role: "许雾生", roleDescription: "钟表匠 · 十年前离开雾港", initial: "雾" },
-  { role: "沈墨", roleDescription: "港务署翻译 · 熟悉所有航线", initial: "墨" },
-  { role: "白筠", roleDescription: "诊所医生 · 保管一份旧病历", initial: "筠" },
-  { role: "顾淮", roleDescription: "警署探员 · 正在追查失踪案", initial: "淮" },
-  { role: "唐梨", roleDescription: "照相馆老板 · 留着十年前的底片", initial: "梨" },
-];
+const clueRounds = new Map<string, 1 | 2>([
+  ["r1-corpse", 1],
+  ["r1-clock", 1],
+  ["r1-telegram", 1],
+  ["r1-contract", 1],
+  ["r1-negative", 1],
+  ["r1-hatch", 1],
+  ["r2-tea", 2],
+  ["r2-spring", 2],
+  ["r2-witness", 2],
+  ["r2-manifest", 2],
+  ["r2-photo", 2],
+  ["r2-oil", 2],
+]);
 
 function database() {
   const db = (
@@ -104,9 +114,10 @@ function stamp() {
 }
 
 async function ensureSchema(db: D1Database) {
-  schemaReady ??= db.batch([
-    db.prepare(
-      `CREATE TABLE IF NOT EXISTS rooms (
+  schemaReady ??= (async () => {
+    await db.batch([
+      db.prepare(
+        `CREATE TABLE IF NOT EXISTS rooms (
         code TEXT PRIMARY KEY NOT NULL,
         phase INTEGER DEFAULT 0 NOT NULL,
         phase_started_at INTEGER DEFAULT 0 NOT NULL,
@@ -114,10 +125,10 @@ async function ensureSchema(db: D1Database) {
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL,
         expires_at INTEGER NOT NULL
-      )`,
-    ),
-    db.prepare(
-      `CREATE TABLE IF NOT EXISTS players (
+        )`,
+      ),
+      db.prepare(
+        `CREATE TABLE IF NOT EXISTS players (
         id TEXT PRIMARY KEY NOT NULL,
         room_code TEXT NOT NULL REFERENCES rooms(code) ON DELETE CASCADE,
         token TEXT NOT NULL UNIQUE,
@@ -125,11 +136,13 @@ async function ensureSchema(db: D1Database) {
         ready INTEGER DEFAULT 0 NOT NULL,
         is_host INTEGER DEFAULT 0 NOT NULL,
         role_index INTEGER NOT NULL,
+        clue_ids TEXT DEFAULT '[]' NOT NULL,
+        vote_target TEXT,
         last_seen_at INTEGER NOT NULL
-      )`,
-    ),
-    db.prepare(
-      `CREATE TABLE IF NOT EXISTS messages (
+        )`,
+      ),
+      db.prepare(
+        `CREATE TABLE IF NOT EXISTS messages (
         id TEXT PRIMARY KEY NOT NULL,
         room_code TEXT NOT NULL REFERENCES rooms(code) ON DELETE CASCADE,
         player_id TEXT,
@@ -138,14 +151,27 @@ async function ensureSchema(db: D1Database) {
         text TEXT NOT NULL,
         stamp TEXT NOT NULL,
         created_at INTEGER NOT NULL
-      )`,
-    ),
-    db.prepare("CREATE INDEX IF NOT EXISTS players_room_code_idx ON players(room_code)"),
-    db.prepare("CREATE INDEX IF NOT EXISTS players_last_seen_idx ON players(last_seen_at)"),
-    db.prepare(
-      "CREATE INDEX IF NOT EXISTS messages_room_created_idx ON messages(room_code, created_at)",
-    ),
-  ]).catch((error) => {
+        )`,
+      ),
+      db.prepare("CREATE INDEX IF NOT EXISTS players_room_code_idx ON players(room_code)"),
+      db.prepare("CREATE INDEX IF NOT EXISTS players_last_seen_idx ON players(last_seen_at)"),
+      db.prepare(
+        "CREATE INDEX IF NOT EXISTS messages_room_created_idx ON messages(room_code, created_at)",
+      ),
+    ]);
+    const columnResult = await db.prepare("PRAGMA table_info(players)").all<{ name: string }>();
+    const columnNames = new Set(columnResult.results.map((column) => column.name));
+    const migrations: D1PreparedStatement[] = [];
+    if (!columnNames.has("clue_ids")) {
+      migrations.push(
+        db.prepare("ALTER TABLE players ADD COLUMN clue_ids TEXT DEFAULT '[]' NOT NULL"),
+      );
+    }
+    if (!columnNames.has("vote_target")) {
+      migrations.push(db.prepare("ALTER TABLE players ADD COLUMN vote_target TEXT"));
+    }
+    if (migrations.length) await db.batch(migrations);
+  })().catch((error) => {
     schemaReady = undefined;
     throw error;
   });
@@ -181,21 +207,21 @@ async function authenticate(
   if (!code || !playerId || !playerToken) return null;
   return db
     .prepare(
-      `SELECT id, room_code, token, name, ready, is_host, role_index
+      `SELECT id, room_code, token, name, ready, is_host, role_index, clue_ids, vote_target
        FROM players WHERE room_code = ? AND id = ? AND token = ?`,
     )
     .bind(code, playerId, playerToken)
     .first<PlayerRow>();
 }
 
-async function snapshot(db: D1Database, code: string) {
+async function snapshot(db: D1Database, code: string, recipientId: string) {
   const room = await findRoom(db, code);
   if (!room) return null;
 
   const [playerResult, messageResult] = await Promise.all([
     db
       .prepare(
-        `SELECT id, room_code, token, name, ready, is_host, role_index
+        `SELECT id, room_code, token, name, ready, is_host, role_index, clue_ids, vote_target
          FROM players WHERE room_code = ? ORDER BY role_index ASC`,
       )
       .bind(code)
@@ -209,18 +235,53 @@ async function snapshot(db: D1Database, code: string) {
       .all<MessageRow>(),
   ]);
 
+  const revealRoles = room.phase >= 7;
+  const voteResults = playerResult.results
+    .map((target) => ({
+      targetId: target.id,
+      name: target.name,
+      role: roles[target.role_index]?.role,
+      votes: playerResult.results.filter((voter) => voter.vote_target === target.id).length,
+      roleIndex: target.role_index,
+    }))
+    .filter((result) => result.votes > 0)
+    .sort((left, right) => right.votes - left.votes);
+  const highestVotes = voteResults[0]?.votes ?? 0;
+  const leaders = voteResults.filter((result) => result.votes === highestVotes);
+
   return {
     roomCode: room.code,
     phase: room.phase,
     phaseStartedAt: room.phase_started_at,
     started: Boolean(room.started),
-    players: playerResult.results.map((player) => ({
-      id: player.id,
-      name: player.name,
-      ready: Boolean(player.ready),
-      isHost: Boolean(player.is_host),
-      ...roles[Math.max(0, Math.min(roles.length - 1, player.role_index))],
-    })),
+    players: playerResult.results.map((player) => {
+      const dossier = roles[Math.max(0, Math.min(roles.length - 1, player.role_index))];
+      const isSelf = player.id === recipientId;
+      const hasDossier = isSelf && Boolean(room.started);
+      return {
+        id: player.id,
+        name: player.name,
+        ready: Boolean(player.ready),
+        isHost: Boolean(player.is_host),
+        initial: hasDossier || revealRoles ? dossier.initial : Array.from(player.name)[0] || "客",
+        role: hasDossier || revealRoles ? dossier.role : undefined,
+        roleDescription: hasDossier || revealRoles ? dossier.roleDescription : undefined,
+        publicProfile: hasDossier ? dossier.publicProfile : undefined,
+        openingScript: hasDossier ? dossier.openingScript : undefined,
+        secret: hasDossier ? dossier.secret : undefined,
+        objectives: hasDossier ? dossier.objectives : undefined,
+        timeline: hasDossier ? dossier.timeline : undefined,
+        secondAct: hasDossier ? dossier.secondAct : undefined,
+        clueIds: isSelf ? JSON.parse(player.clue_ids || "[]") : undefined,
+        hasVoted: isSelf ? Boolean(player.vote_target) : undefined,
+      };
+    }),
+    votesSubmitted: playerResult.results.filter((player) => player.vote_target).length,
+    voteResults: revealRoles
+      ? voteResults.map(({ targetId, name, role, votes }) => ({ targetId, name, role, votes }))
+      : [],
+    solved:
+      revealRoles && leaders.length === 1 && leaders[0]?.roleIndex === 1 && highestVotes > 0,
     messages: messageResult.results.map((message) => ({
       id: message.id,
       speaker: message.speaker,
@@ -250,12 +311,26 @@ async function addMessage(
     .run();
 }
 
-function hostReply(name: string) {
+function hostReply(name: string, message: string) {
+  if (/规则|能不能|可以说|撒谎|隐瞒/.test(message)) {
+    return `${name}，规则确认：你可以隐瞒角色本中的秘密，但不能编造不存在的行动、人物或证据。被直接问到客观事实时，可以拒绝回答，不能说假话。`;
+  }
+  if (/时间|钟|22[:：]?40|不在场/.test(message)) {
+    return `${name}，时间类提示：先标记每条记录使用的是“钟楼机械钟”还是“标准电报时间”，再比较证词。不要默认两个 22:40 是同一时刻。`;
+  }
+  if (/密室|暗门|怎么出去|反锁/.test(message)) {
+    return `${name}，密室类提示：七号仓库的“正门反锁”只证明无人经过正门。请寻找建筑结构、潮位计与专用钥匙之间的联系。`;
+  }
+  if (/凶器|枪|击针|发条/.test(message)) {
+    return `${name}，物证类提示：怀表里的零件应当符合怀表结构。若不符合，请查它更可能来自哪种被改装的机械。`;
+  }
+  if (/提示|卡住|不会|没思路/.test(message)) {
+    return `${name}，无剧透提示：你们还需要分别回答作案时间、凶器来源、密室出口与杀人动机。哪一项目前只有猜测、没有两条独立证据？`;
+  }
   const replies = [
-    `${name}，这个问题很关键。先把时间线与每个人声称的去向对照起来。`,
-    `${name}，我暂时不能替你们下结论，但可以提醒：留意证词里出现的具体时间。`,
-    `${name}，这条线索已记录。它和港务日志放在一起看，可能会出现矛盾。`,
-    `${name}，主持人提示：区分“亲眼所见”和“听别人说过”。`,
+    `${name}，这条观点已记录。请说明它依据的是哪条线索，而不是只依据角色动机。`,
+    `${name}，可以继续追问：这份证词是谁亲眼所见，又是用哪一只钟记下的？`,
+    `${name}，注意把“十年前的旧案”和“今晚的命案”分开还原，再寻找两者的因果连接。`,
   ];
   const seed = Array.from(name).reduce((sum, character) => sum + character.charCodeAt(0), Date.now());
   return replies[Math.abs(seed) % replies.length];
@@ -298,7 +373,7 @@ async function createRoom(request: Request, db: D1Database, body: Record<string,
   return json(request, {
     ok: true,
     identity: { mode: "host", roomCode: code, playerId, token: playerToken, name },
-    snapshot: await snapshot(db, code),
+    snapshot: await snapshot(db, code, playerId),
   });
 }
 
@@ -342,7 +417,7 @@ async function joinRoom(request: Request, db: D1Database, body: Record<string, u
   return json(request, {
     ok: true,
     identity: { mode: "guest", roomCode: code, playerId, token: playerToken, name },
-    snapshot: await snapshot(db, code),
+    snapshot: await snapshot(db, code, playerId),
   });
 }
 
@@ -369,7 +444,7 @@ export async function GET(request: Request) {
         .prepare("UPDATE rooms SET updated_at = ?, expires_at = ? WHERE code = ?")
         .bind(now, now + roomLifetimeMs, code),
     ]);
-    const roomSnapshot = await snapshot(db, code);
+    const roomSnapshot = await snapshot(db, code, playerId);
     if (!roomSnapshot) return fail(request, "房间已结束。", 410);
     return json(request, { ok: true, snapshot: roomSnapshot });
   } catch (error) {
@@ -428,18 +503,60 @@ export async function POST(request: Request) {
       const text = cleanText(body.text, 280);
       if (!text) return fail(request, "消息不能为空。");
       await addMessage(db, code, "player", player.name, text, player.id);
-      await addMessage(db, code, "host", "主持人 · 乌鸦", hostReply(player.name));
+      await addMessage(db, code, "host", "主持人 · 乌鸦", hostReply(player.name, text));
+    } else if (action === "search") {
+      const clueId = cleanText(body.clueId, 40);
+      const clueRound = clueRounds.get(clueId);
+      const room = await findRoom(db, code);
+      if (!room || (room.phase !== 2 && room.phase !== 4)) {
+        return fail(request, "当前不是搜证环节。", 409);
+      }
+      if (!clueRound || clueRound !== (room.phase === 2 ? 1 : 2)) {
+        return fail(request, "这条线索不属于当前搜证轮次。", 409);
+      }
+      const clueIds = JSON.parse(player.clue_ids || "[]") as string[];
+      const roundCount = clueIds.filter((id) => clueRounds.get(id) === clueRound).length;
+      if (!clueIds.includes(clueId) && roundCount >= 2) {
+        return fail(request, "本轮两次搜证机会已经用完。", 409);
+      }
+      if (!clueIds.includes(clueId)) {
+        clueIds.push(clueId);
+        await db
+          .prepare("UPDATE players SET clue_ids = ? WHERE id = ?")
+          .bind(JSON.stringify(clueIds), player.id)
+          .run();
+      }
+    } else if (action === "vote") {
+      const room = await findRoom(db, code);
+      if (!room || room.phase !== 6) return fail(request, "当前不是投票环节。", 409);
+      const targetId = cleanText(body.targetId, 80);
+      if (!targetId || targetId === player.id) return fail(request, "请选择另一名玩家。");
+      const target = await db
+        .prepare("SELECT id FROM players WHERE room_code = ? AND id = ?")
+        .bind(code, targetId)
+        .first<{ id: string }>();
+      if (!target) return fail(request, "被投票玩家不在房间中。", 404);
+      await db
+        .prepare("UPDATE players SET vote_target = ? WHERE id = ?")
+        .bind(targetId, player.id)
+        .run();
     } else if (action === "start") {
       if (!player.is_host) return fail(request, "只有房主可以开场。", 403);
       const playerResult = await db
-        .prepare("SELECT ready, is_host FROM players WHERE room_code = ?")
+        .prepare("SELECT id, ready, is_host FROM players WHERE room_code = ? ORDER BY role_index")
         .bind(code)
-        .all<{ ready: number; is_host: number }>();
+        .all<{ id: string; ready: number; is_host: number }>();
       const everyoneReady =
-        playerResult.results.length >= 2 &&
+        playerResult.results.length === roles.length &&
         playerResult.results.every((item) => item.is_host || item.ready);
-      if (!everyoneReady) return fail(request, "至少需要两人，且所有玩家都已准备。", 409);
+      if (!everyoneReady) return fail(request, "《雾港来信》需要六人到齐，且所有玩家都已准备。", 409);
       const narration = cleanText(body.narration, 1200);
+      const roleOrder = Array.from({ length: roles.length }, (_, index) => index);
+      for (let index = roleOrder.length - 1; index > 0; index -= 1) {
+        const randomByte = crypto.getRandomValues(new Uint8Array(1))[0];
+        const swapIndex = randomByte % (index + 1);
+        [roleOrder[index], roleOrder[swapIndex]] = [roleOrder[swapIndex], roleOrder[index]];
+      }
       await db.batch([
         db
           .prepare(
@@ -447,11 +564,32 @@ export async function POST(request: Request) {
           )
           .bind(now, now, code),
         db.prepare("DELETE FROM messages WHERE room_code = ?").bind(code),
+        ...playerResult.results.map((item, index) =>
+          db
+            .prepare(
+              "UPDATE players SET role_index = ?, clue_ids = '[]', vote_target = NULL WHERE id = ?",
+            )
+            .bind(roleOrder[index], item.id),
+        ),
       ]);
       if (narration) await addMessage(db, code, "host", "主持人 · 乌鸦", narration);
     } else if (action === "advance") {
       if (!player.is_host) return fail(request, "只有房主可以推进游戏。", 403);
-      const phase = Math.max(0, Math.min(6, Math.floor(Number(body.phase) || 0)));
+      const room = await findRoom(db, code);
+      if (!room) return fail(request, "房间已结束。", 410);
+      const phase = Math.max(0, Math.min(7, Math.floor(Number(body.phase) || 0)));
+      if (phase !== room.phase + 1) return fail(request, "游戏只能按顺序推进。", 409);
+      if (room.phase === 6 && phase === 7) {
+        const voteCount = await db
+          .prepare(
+            "SELECT COUNT(*) AS count FROM players WHERE room_code = ? AND vote_target IS NOT NULL",
+          )
+          .bind(code)
+          .first<{ count: number }>();
+        if ((voteCount?.count ?? 0) !== roles.length) {
+          return fail(request, "需要六位玩家全部完成投票后才能揭晓真相。", 409);
+        }
+      }
       const narration = cleanText(body.narration, 1200);
       await db
         .prepare("UPDATE rooms SET phase = ?, phase_started_at = ?, updated_at = ? WHERE code = ?")
@@ -466,7 +604,7 @@ export async function POST(request: Request) {
       .prepare("UPDATE rooms SET updated_at = ?, expires_at = ? WHERE code = ?")
       .bind(now, now + roomLifetimeMs, code)
       .run();
-    return json(request, { ok: true, snapshot: await snapshot(db, code) });
+    return json(request, { ok: true, snapshot: await snapshot(db, code, playerId) });
   } catch (error) {
     return fail(
       request,
