@@ -22,6 +22,8 @@ export const players = sqliteTable(
     ready: integer("ready", { mode: "boolean" }).notNull().default(false),
     isHost: integer("is_host", { mode: "boolean" }).notNull().default(false),
     roleIndex: integer("role_index").notNull(),
+    clueIds: text("clue_ids").notNull().default("[]"),
+    voteTarget: text("vote_target"),
     lastSeenAt: integer("last_seen_at").notNull(),
   },
   (table) => [

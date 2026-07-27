@@ -12,6 +12,14 @@ export type RoomPlayer = {
   role?: string;
   roleDescription?: string;
   initial: string;
+  publicProfile?: string;
+  openingScript?: string;
+  secret?: string;
+  objectives?: string[];
+  timeline?: string[];
+  secondAct?: string;
+  clueIds?: string[];
+  hasVoted?: boolean;
 };
 
 export type RoomMessage = {
@@ -29,6 +37,14 @@ type RoomSnapshot = {
   phase: number;
   phaseStartedAt: number;
   started: boolean;
+  votesSubmitted: number;
+  voteResults: Array<{
+    targetId: string;
+    name: string;
+    role?: string;
+    votes: number;
+  }>;
+  solved: boolean;
 };
 
 type RoomIdentity = {
@@ -117,6 +133,9 @@ export function useMultiplayerRoom() {
   const [phase, setPhase] = useState(0);
   const [phaseStartedAt, setPhaseStartedAt] = useState(0);
   const [started, setStarted] = useState(false);
+  const [votesSubmitted, setVotesSubmitted] = useState(0);
+  const [voteResults, setVoteResults] = useState<RoomSnapshot["voteResults"]>([]);
+  const [solved, setSolved] = useState(false);
   const [error, setError] = useState("");
   const identityRef = useRef<RoomIdentity | null>(null);
   const failedSyncsRef = useRef(0);
@@ -128,6 +147,9 @@ export function useMultiplayerRoom() {
     setPhase(snapshot.phase);
     setPhaseStartedAt(snapshot.phaseStartedAt);
     setStarted(snapshot.started);
+    setVotesSubmitted(snapshot.votesSubmitted);
+    setVoteResults(snapshot.voteResults);
+    setSolved(snapshot.solved);
   }, []);
 
   const rememberIdentity = useCallback((identity: RoomIdentity) => {
@@ -151,6 +173,9 @@ export function useMultiplayerRoom() {
     setPhase(0);
     setPhaseStartedAt(0);
     setStarted(false);
+    setVotesSubmitted(0);
+    setVoteResults([]);
+    setSolved(false);
     setError("");
   }, []);
 
@@ -358,9 +383,23 @@ export function useMultiplayerRoom() {
   const advancePhase = useCallback(
     (nextPhase: number, narration: string) => {
       void runAction("advance", {
-        phase: Math.max(0, Math.min(6, Math.floor(nextPhase))),
+        phase: Math.max(0, Math.min(7, Math.floor(nextPhase))),
         narration: narration.slice(0, 1200),
       });
+    },
+    [runAction],
+  );
+
+  const searchClue = useCallback(
+    (clueId: string) => {
+      void runAction("search", { clueId });
+    },
+    [runAction],
+  );
+
+  const submitVote = useCallback(
+    (targetId: string) => {
+      void runAction("vote", { targetId });
     },
     [runAction],
   );
@@ -369,7 +408,7 @@ export function useMultiplayerRoom() {
     () =>
       mode === "host" &&
       status === "connected" &&
-      players.length >= 2 &&
+      players.length === 6 &&
       players.every((player) => player.isHost || player.ready),
     [mode, players, status],
   );
@@ -398,6 +437,9 @@ export function useMultiplayerRoom() {
     phase,
     phaseStartedAt,
     started,
+    votesSubmitted,
+    voteResults,
+    solved,
     error,
     self,
     canStart,
@@ -407,6 +449,8 @@ export function useMultiplayerRoom() {
     sendChat,
     startGame,
     advancePhase,
+    searchClue,
+    submitVote,
     leaveRoom,
   };
 }
