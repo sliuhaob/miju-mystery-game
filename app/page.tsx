@@ -327,8 +327,16 @@ export default function Home() {
                     ? "受邀加入房间"
                     : "创建线上房间"
                   : room.mode === "host"
-                    ? "房间已建立"
-                    : "已连接房主"}
+                    ? room.status === "connected"
+                      ? "房间已建立"
+                      : room.status === "error"
+                        ? "创建房间失败"
+                        : "正在创建房间"
+                    : room.status === "connected"
+                      ? "已连接房主"
+                      : room.status === "error"
+                        ? "未能连接房主"
+                        : "正在连接房主"}
               </span>
               <h2>
                 {room.mode === "idle"
@@ -394,7 +402,7 @@ export default function Home() {
                     <span>房间邀请码</span>
                     <strong>{room.roomCode || "连接中…"}</strong>
                   </div>
-                  {room.mode === "host" && (
+                  {room.mode === "host" && room.status === "connected" && (
                     <div className="invite-actions">
                       <button onClick={copyInvite} aria-label="复制邀请链接">
                         {copied ? <Check size={18} /> : <Copy size={18} />}
@@ -408,13 +416,27 @@ export default function Home() {
 
                 <div className={`connection-banner status-${room.status}`}>
                   <span className="online-dot" />
-                  {room.status === "connecting"
-                    ? "正在建立实时连接…"
-                    : room.status === "connected"
-                      ? room.mode === "host"
-                        ? "房间在线 · 复制链接发给朋友"
-                        : "已加入 · 等待房主开场"
-                      : room.error}
+                  <span className="connection-copy">
+                    {room.status === "connecting"
+                      ? "正在建立实时连接，手机网络可能需要 10–15 秒…"
+                      : room.status === "connected"
+                        ? room.mode === "host"
+                          ? "房间在线 · 复制链接发给朋友"
+                          : "已加入 · 等待房主开场"
+                        : room.error}
+                  </span>
+                  {room.status === "error" && (
+                    <button
+                      className="connection-retry"
+                      onClick={() =>
+                        room.mode === "guest"
+                          ? room.joinRoom(room.roomCode, displayName)
+                          : room.hostRoom(displayName)
+                      }
+                    >
+                      重新连接
+                    </button>
+                  )}
                 </div>
 
                 <div className="setup-section">
@@ -549,7 +571,11 @@ export default function Home() {
         {room.status === "error" && (
           <div className="game-connection-alert" role="alert">
             <span>{room.error}</span>
-            <button onClick={leaveCurrentRoom}>返回首页</button>
+            {room.mode === "guest" ? (
+              <button onClick={() => room.joinRoom(room.roomCode, displayName)}>重新连接</button>
+            ) : (
+              <button onClick={leaveCurrentRoom}>返回首页</button>
+            )}
           </div>
         )}
 
