@@ -30,15 +30,18 @@ test("server-renders the mystery game landing page", async () => {
 
   const html = await response.text();
   assert.match(html, /<html lang="zh-CN">/i);
-  assert.match(html, /<title>谜局 MIJU｜自带主持人的在线剧本杀<\/title>/i);
+  assert.match(html, /<title>雾港来信｜固定六人完整在线剧本杀<\/title>/i);
   assert.match(html, /今晚，<em>谁<\/em>在说谎/);
-  assert.match(html, /AI 全程主持/);
+  assert.match(html, /固定六人完整本/);
+  assert.match(html, /今晚，只讲好一个故事/);
   assert.match(html, /创建房间/);
 });
 
-test("includes server-backed room and invite-link implementation", async () => {
-  const [page, roomHook, roomApi, schema, packageJson, css] = await Promise.all([
+test("includes a complete private six-player server-backed case", async () => {
+  const [page, caseData, story, roomHook, roomApi, schema, packageJson, css] = await Promise.all([
     readFile(new URL("../app/page.tsx", import.meta.url), "utf8"),
+    readFile(new URL("../app/caseData.ts", import.meta.url), "utf8"),
+    readFile(new URL("../app/api/room/story.ts", import.meta.url), "utf8"),
     readFile(new URL("../app/useMultiplayerRoom.ts", import.meta.url), "utf8"),
     readFile(new URL("../app/api/room/route.ts", import.meta.url), "utf8"),
     readFile(new URL("../db/schema.ts", import.meta.url), "utf8"),
@@ -54,6 +57,10 @@ test("includes server-backed room and invite-link implementation", async () => {
   assert.match(roomApi, /export async function POST/);
   assert.match(roomApi, /action === "create"/);
   assert.match(roomApi, /action === "join"/);
+  assert.match(roomApi, /action === "search"/);
+  assert.match(roomApi, /action === "vote"/);
+  assert.match(roomApi, /playerResult\.results\.length === roles\.length/);
+  assert.match(roomApi, /player\.id === recipientId/);
   assert.match(roomApi, /Access-Control-Allow-Origin/);
   assert.match(schema, /sqliteTable\("rooms"/);
   assert.match(schema, /sqliteTable\(\s*"players"/);
@@ -62,6 +69,11 @@ test("includes server-backed room and invite-link implementation", async () => {
   assert.match(page, /复制邀请链接/);
   assert.match(page, /重新连接/);
   assert.match(page, /房间状态已保存到云端/);
+  assert.match(page, /查看完整角色本/);
+  assert.match(page, /全员投票/);
+  assert.equal((story.match(/roleDescription: "/g) ?? []).length, 6);
+  assert.equal((caseData.match(/round: [12],/g) ?? []).length, 12);
+  assert.match(caseData, /murderer: "许雾生"/);
   assert.match(css, /\.connection-banner/);
   assert.doesNotMatch(page, /MIST-0713/);
 });
