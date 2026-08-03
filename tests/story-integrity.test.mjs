@@ -31,5 +31,10 @@ test("V2 story manifest is complete and exactly two hours", async () => {
   assert.equal(evidence.length, 6);
   assert.equal(new Set(evidence).size, 6);
   assert.equal((story.match(/roleDescription: "/g) ?? []).length, 6);
+  assert.equal((story.match(/background:/g) ?? []).length, 6);
+  assert.equal((story.match(/relationships:/g) ?? []).length, 6);
+  assert.equal((story.match(/endings:/g) ?? []).length, 6);
+  assert.equal((privateCase.match(/^  \{ id: "[a-z]+", label:/gm) ?? []).length, 6);
+  assert.equal((privateCase.match(/^  \[/gm) ?? []).length >= 6, true);
   assert.match(privateCase, /murderer: "许雾生"/);
 });

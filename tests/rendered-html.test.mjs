@@ -32,19 +32,20 @@ test("server-renders the mystery game landing page", async () => {
   assert.match(html, /<html lang="zh-CN">/i);
   assert.match(html, /<title>雾港来信｜固定六人完整在线剧本杀<\/title>/i);
   assert.match(html, /今晚，<em>谁<\/em>在说谎/);
-  assert.match(html, /固定六人完整本/);
+  assert.match(html, /固定六人/);
   assert.match(html, /今晚，只讲好一个故事/);
   assert.match(html, /创建房间/);
 });
 
 test("includes a private six-player server-backed case", async () => {
-  const [page, publicCase, privateCase, story, roomHook, roomApi, schema, packageJson, css] = await Promise.all([
+  const [page, publicCase, privateCase, story, roomHook, roomApi, snapshotModule, schema, packageJson, css] = await Promise.all([
     readFile(new URL("../app/page.tsx", import.meta.url), "utf8"),
     readFile(new URL("../app/game/fog-v1-public.ts", import.meta.url), "utf8"),
     readFile(new URL("../app/api/room/fog-private.ts", import.meta.url), "utf8"),
     readFile(new URL("../app/api/room/story.ts", import.meta.url), "utf8"),
     readFile(new URL("../app/useMultiplayerRoom.ts", import.meta.url), "utf8"),
     readFile(new URL("../app/api/room/route.ts", import.meta.url), "utf8"),
+    readFile(new URL("../app/api/room/room-snapshot.ts", import.meta.url), "utf8"),
     readFile(new URL("../db/schema.ts", import.meta.url), "utf8"),
     readFile(new URL("../package.json", import.meta.url), "utf8"),
     readFile(new URL("../app/globals.css", import.meta.url), "utf8"),
@@ -54,27 +55,31 @@ test("includes a private six-player server-backed case", async () => {
   assert.doesNotMatch(roomHook, /PeerClient|peer\.connect|turns:/);
   assert.match(roomHook, /hostedApiOrigin/);
   assert.match(roomHook, /syncIntervalMs = 1_800/);
-  assert.match(roomHook, /window\.sessionStorage/);
+  assert.match(roomHook, /window\.localStorage/);
   assert.match(roomApi, /export async function POST/);
   assert.match(roomApi, /action === "create"/);
   assert.match(roomApi, /action === "join"/);
   assert.match(roomApi, /action === "search"/);
-  assert.match(roomApi, /action === "vote"/);
+  assert.match(roomApi, /action === "submit-deduction"/);
+  assert.match(roomApi, /action === "reveal-identity"/);
+  assert.match(roomApi, /action === "move-timeline"/);
   assert.match(roomApi, /cluesById/);
-  assert.match(roomApi, /truth: revealRoles \? truth : undefined/);
-  assert.match(roomApi, /playerResult\.results\.length === roles\.length/);
-  assert.match(roomApi, /player\.id === recipientId/);
+  assert.match(snapshotModule, /truth: review \? truth : undefined/);
+  assert.match(snapshotModule, /player\.id === recipientId/);
   assert.match(roomApi, /Access-Control-Allow-Origin/);
   assert.match(schema, /sqliteTable\("rooms"/);
   assert.match(schema, /sqliteTable\(\s*"players"/);
   assert.match(schema, /sqliteTable\(\s*"messages"/);
+  assert.match(schema, /sqliteTable\(\s*"room_clues"/);
+  assert.match(schema, /sqliteTable\(\s*"deductions"/);
   assert.match(roomHook, /searchParams\.set\("room", roomCode\)/);
   assert.match(page, /复制邀请链接/);
-  assert.match(page, /重新连接/);
-  assert.match(page, /房间状态已保存到云端/);
-  assert.match(page, /查看完整角色本/);
-  assert.match(page, /全员投票/);
+  assert.match(page, /关闭标签页后仍可恢复/);
+  assert.match(page, /两小时完整流程/);
+  assert.match(page, /18/);
   assert.equal((story.match(/roleDescription: "/g) ?? []).length, 6);
+  assert.equal((story.match(/background:/g) ?? []).length, 6);
+  assert.equal((story.match(/forcedDisclosure:/g) ?? []).length, 6);
   assert.equal((publicCase.match(/clueId: "/g) ?? []).length, 12);
   assert.match(privateCase, /murderer: "许雾生"/);
   assert.doesNotMatch(page, /cluePool|from "\.\/api\/room\/fog-private"/);

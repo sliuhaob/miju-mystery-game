@@ -1,48 +1,40 @@
-import { cluesById, legacyClueRounds, roles, truth } from "./fog-private";
+import { phases as legacyPhases } from "../../game/fog-v1-public";
+import { CASE_VERSION, PLAYER_COUNT, phaseSubmissionKinds, searchRoundsByPhase } from "../../game/phase-rules";
+import {
+  cluesById,
+  deductionOptions,
+  legacyClueRounds,
+  phaseHints,
+  privateEvidence,
+  roles,
+  timelineEvents,
+} from "./fog-private";
+import {
+  advanceIfAllowed,
+  calculateResult,
+  completeTurn,
+  maybeTick,
+  pauseRoom,
+  phaseGate,
+  resumeRoom,
+  seedV2Game,
+} from "./room-machine";
+import {
+  addMessage,
+  authenticate,
+  bumpRoom,
+  cleanupExpiredRooms,
+  database,
+  ensureSchema,
+  findRoom,
+  listPlayers,
+  roomLifetimeMs,
+  type PlayerRow,
+  type RoomRow,
+} from "./room-repository";
+import { roomSnapshot } from "./room-snapshot";
 
 export const runtime = "edge";
-
-type RoomRow = {
-  code: string;
-  phase: number;
-  phase_started_at: number;
-  started: number;
-  expires_at: number;
-};
-
-type PlayerRow = {
-  id: string;
-  room_code: string;
-  token: string;
-  name: string;
-  ready: number;
-  is_host: number;
-  role_index: number;
-  clue_ids: string;
-  vote_target: string | null;
-};
-
-type MessageRow = {
-  id: string;
-  speaker: "host" | "player";
-  sender: string;
-  text: string;
-  stamp: string;
-};
-
-const roomLifetimeMs = 6 * 60 * 60 * 1000;
-let schemaReady: Promise<unknown> | undefined;
-let lastCleanupAt = 0;
-
-function database() {
-  const db = (
-    globalThis as typeof globalThis & {
-      __MIJU_WORKER_ENV__?: { DB?: D1Database };
-    }
-  ).__MIJU_WORKER_ENV__?.DB;
-  if (!db) throw new Error("房间数据库尚未连接。");
-  return db;
-}
 
 function corsHeaders(request: Request) {
   const origin = request.headers.get("Origin") || "";
@@ -84,8 +76,7 @@ function parseLegacyClueIds(value: string) {
     const parsed = JSON.parse(value || "[]") as unknown;
     if (!Array.isArray(parsed)) return [];
     return parsed.filter(
-      (clueId): clueId is string =>
-        typeof clueId === "string" && legacyClueRounds.has(clueId),
+      (id): id is string => typeof id === "string" && legacyClueRounds.has(id),
     );
   } catch {
     return [];
@@ -98,254 +89,37 @@ function roomCode() {
   return Array.from(bytes, (byte) => alphabet[byte % alphabet.length]).join("");
 }
 
-function token() {
+function sessionToken() {
   const bytes = crypto.getRandomValues(new Uint8Array(24));
   return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
-function stamp() {
-  return new Date().toLocaleTimeString("zh-CN", {
-    timeZone: "Asia/Shanghai",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  });
-}
-
-async function ensureSchema(db: D1Database) {
-  schemaReady ??= (async () => {
-    await db.batch([
-      db.prepare(
-        `CREATE TABLE IF NOT EXISTS rooms (
-        code TEXT PRIMARY KEY NOT NULL,
-        phase INTEGER DEFAULT 0 NOT NULL,
-        phase_started_at INTEGER DEFAULT 0 NOT NULL,
-        started INTEGER DEFAULT 0 NOT NULL,
-        created_at INTEGER NOT NULL,
-        updated_at INTEGER NOT NULL,
-        expires_at INTEGER NOT NULL
-        )`,
-      ),
-      db.prepare(
-        `CREATE TABLE IF NOT EXISTS players (
-        id TEXT PRIMARY KEY NOT NULL,
-        room_code TEXT NOT NULL REFERENCES rooms(code) ON DELETE CASCADE,
-        token TEXT NOT NULL UNIQUE,
-        name TEXT NOT NULL,
-        ready INTEGER DEFAULT 0 NOT NULL,
-        is_host INTEGER DEFAULT 0 NOT NULL,
-        role_index INTEGER NOT NULL,
-        clue_ids TEXT DEFAULT '[]' NOT NULL,
-        vote_target TEXT,
-        last_seen_at INTEGER NOT NULL
-        )`,
-      ),
-      db.prepare(
-        `CREATE TABLE IF NOT EXISTS messages (
-        id TEXT PRIMARY KEY NOT NULL,
-        room_code TEXT NOT NULL REFERENCES rooms(code) ON DELETE CASCADE,
-        player_id TEXT,
-        speaker TEXT NOT NULL,
-        sender TEXT NOT NULL,
-        text TEXT NOT NULL,
-        stamp TEXT NOT NULL,
-        created_at INTEGER NOT NULL
-        )`,
-      ),
-      db.prepare("CREATE INDEX IF NOT EXISTS players_room_code_idx ON players(room_code)"),
-      db.prepare("CREATE INDEX IF NOT EXISTS players_last_seen_idx ON players(last_seen_at)"),
-      db.prepare(
-        "CREATE INDEX IF NOT EXISTS messages_room_created_idx ON messages(room_code, created_at)",
-      ),
-    ]);
-    const columnResult = await db.prepare("PRAGMA table_info(players)").all<{ name: string }>();
-    const columnNames = new Set(columnResult.results.map((column) => column.name));
-    const migrations: D1PreparedStatement[] = [];
-    if (!columnNames.has("clue_ids")) {
-      migrations.push(
-        db.prepare("ALTER TABLE players ADD COLUMN clue_ids TEXT DEFAULT '[]' NOT NULL"),
-      );
-    }
-    if (!columnNames.has("vote_target")) {
-      migrations.push(db.prepare("ALTER TABLE players ADD COLUMN vote_target TEXT"));
-    }
-    if (migrations.length) await db.batch(migrations);
-  })().catch((error) => {
-    schemaReady = undefined;
-    throw error;
-  });
-  await schemaReady;
-}
-
-async function cleanup(db: D1Database) {
-  const now = Date.now();
-  if (now - lastCleanupAt < 60_000) return;
-  lastCleanupAt = now;
-  await db.batch([
-    db.prepare("DELETE FROM messages WHERE room_code IN (SELECT code FROM rooms WHERE expires_at < ?)").bind(now),
-    db.prepare("DELETE FROM players WHERE room_code IN (SELECT code FROM rooms WHERE expires_at < ?)").bind(now),
-    db.prepare("DELETE FROM rooms WHERE expires_at < ?").bind(now),
-  ]);
-}
-
-async function findRoom(db: D1Database, code: string) {
-  return db
-    .prepare(
-      "SELECT code, phase, phase_started_at, started, expires_at FROM rooms WHERE code = ?",
-    )
-    .bind(code)
-    .first<RoomRow>();
-}
-
-async function authenticate(
-  db: D1Database,
-  code: string,
-  playerId: string,
-  playerToken: string,
-) {
-  if (!code || !playerId || !playerToken) return null;
-  return db
-    .prepare(
-      `SELECT id, room_code, token, name, ready, is_host, role_index, clue_ids, vote_target
-       FROM players WHERE room_code = ? AND id = ? AND token = ?`,
-    )
-    .bind(code, playerId, playerToken)
-    .first<PlayerRow>();
-}
-
-async function snapshot(db: D1Database, code: string, recipientId: string) {
-  const room = await findRoom(db, code);
-  if (!room) return null;
-
-  const [playerResult, messageResult] = await Promise.all([
-    db
-      .prepare(
-        `SELECT id, room_code, token, name, ready, is_host, role_index, clue_ids, vote_target
-         FROM players WHERE room_code = ? ORDER BY role_index ASC`,
-      )
-      .bind(code)
-      .all<PlayerRow>(),
-    db
-      .prepare(
-        `SELECT id, speaker, sender, text, stamp FROM messages
-         WHERE room_code = ? ORDER BY created_at ASC LIMIT 100`,
-      )
-      .bind(code)
-      .all<MessageRow>(),
-  ]);
-
-  const revealRoles = room.phase >= 7;
-  const voteResults = playerResult.results
-    .map((target) => ({
-      targetId: target.id,
-      name: target.name,
-      role: roles[target.role_index]?.role,
-      votes: playerResult.results.filter((voter) => voter.vote_target === target.id).length,
-      roleIndex: target.role_index,
-    }))
-    .filter((result) => result.votes > 0)
-    .sort((left, right) => right.votes - left.votes);
-  const highestVotes = voteResults[0]?.votes ?? 0;
-  const leaders = voteResults.filter((result) => result.votes === highestVotes);
-
-  return {
-    roomCode: room.code,
-    phase: room.phase,
-    phaseStartedAt: room.phase_started_at,
-    started: Boolean(room.started),
-    players: playerResult.results.map((player) => {
-      const dossier = roles[Math.max(0, Math.min(roles.length - 1, player.role_index))];
-      const isSelf = player.id === recipientId;
-      const hasDossier = isSelf && Boolean(room.started);
-      const clueIds = isSelf ? parseLegacyClueIds(player.clue_ids) : [];
-      return {
-        id: player.id,
-        name: player.name,
-        ready: Boolean(player.ready),
-        isHost: Boolean(player.is_host),
-        initial: hasDossier || revealRoles ? dossier.initial : Array.from(player.name)[0] || "客",
-        role: hasDossier || revealRoles ? dossier.role : undefined,
-        roleDescription: hasDossier || revealRoles ? dossier.roleDescription : undefined,
-        publicProfile: hasDossier ? dossier.publicProfile : undefined,
-        openingScript: hasDossier ? dossier.openingScript : undefined,
-        secret: hasDossier ? dossier.secret : undefined,
-        objectives: hasDossier ? dossier.objectives : undefined,
-        timeline: hasDossier ? dossier.timeline : undefined,
-        secondAct: hasDossier ? dossier.secondAct : undefined,
-        clueIds: isSelf ? clueIds : undefined,
-        clues: isSelf
-          ? clueIds.flatMap((clueId) => {
-              const clue = cluesById.get(clueId);
-              return clue ? [clue] : [];
-            })
-          : undefined,
-        hasVoted: isSelf ? Boolean(player.vote_target) : undefined,
-      };
-    }),
-    votesSubmitted: playerResult.results.filter((player) => player.vote_target).length,
-    voteResults: revealRoles
-      ? voteResults.map(({ targetId, name, role, votes }) => ({ targetId, name, role, votes }))
-      : [],
-    solved:
-      revealRoles && leaders.length === 1 && leaders[0]?.roleIndex === 1 && highestVotes > 0,
-    truth: revealRoles ? truth : undefined,
-    messages: messageResult.results.map((message) => ({
-      id: message.id,
-      speaker: message.speaker,
-      sender: message.sender,
-      text: message.text,
-      stamp: message.stamp,
-    })),
-  };
-}
-
-async function addMessage(
-  db: D1Database,
-  code: string,
-  speaker: "host" | "player",
-  sender: string,
-  text: string,
-  playerId: string | null = null,
-) {
-  const now = Date.now();
-  await db
-    .prepare(
-      `INSERT INTO messages
-       (id, room_code, player_id, speaker, sender, text, stamp, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-    )
-    .bind(crypto.randomUUID(), code, playerId, speaker, sender, text, stamp(), now)
-    .run();
-}
-
-function hostReply(name: string, message: string) {
+function hostReply(name: string, message: string, phase: number) {
   if (/规则|能不能|可以说|撒谎|隐瞒/.test(message)) {
-    return `${name}，规则确认：你可以隐瞒角色本中的秘密，但不能编造不存在的行动、人物或证据。被直接问到客观事实时，可以拒绝回答，不能说假话。`;
+    return `${name}，可以隐瞒角色本中的秘密，也可以拒绝回答；不能编造角色本中不存在的人物、行动或证据。`;
+  }
+  if (/身份|公开/.test(message)) {
+    return `${name}，开局后可以主动公开身份。公开操作不可撤回，但你的秘密、角色本和未公开私证仍只对本人可见。`;
   }
   if (/时间|钟|22[:：]?40|不在场/.test(message)) {
-    return `${name}，时间类提示：先标记每条记录使用的是“钟楼机械钟”还是“标准电报时间”，再比较证词。不要默认两个 22:40 是同一时刻。`;
+    return `${name}，先标记每条记录使用的是钟楼机械钟还是标准电报时间；不要默认两个 22:40 是同一时刻。`;
   }
   if (/密室|暗门|怎么出去|反锁/.test(message)) {
-    return `${name}，密室类提示：七号仓库的“正门反锁”只证明无人经过正门。请寻找建筑结构、潮位计与专用钥匙之间的联系。`;
+    return `${name}，正门反锁只证明无人经过正门。暗渠是否存在、能否通行、是否被使用，需要三组证据分别证明。`;
   }
   if (/凶器|枪|击针|发条/.test(message)) {
-    return `${name}，物证类提示：怀表里的零件应当符合怀表结构。若不符合，请查它更可能来自哪种被改装的机械。`;
+    return `${name}，先判断死者掌中的零件是否属于怀表，再检查它与哪种被改装机械吻合。`;
   }
   if (/提示|卡住|不会|没思路/.test(message)) {
-    return `${name}，无剧透提示：你们还需要分别回答作案时间、凶器来源、密室出口与杀人动机。哪一项目前只有猜测、没有两条独立证据？`;
+    return `${name}，当前阶段提示：${phaseHints[phase]?.[0] ?? "回到已经公开的事实，区分亲眼所见与转述。"}`;
   }
-  const replies = [
-    `${name}，这条观点已记录。请说明它依据的是哪条线索，而不是只依据角色动机。`,
-    `${name}，可以继续追问：这份证词是谁亲眼所见，又是用哪一只钟记下的？`,
-    `${name}，注意把“十年前的旧案”和“今晚的命案”分开还原，再寻找两者的因果连接。`,
-  ];
-  const seed = Array.from(name).reduce((sum, character) => sum + character.charCodeAt(0), Date.now());
-  return replies[Math.abs(seed) % replies.length];
+  return `${name}，这条观点已记录。请补充它对应的具体线索，并说明使用的是哪一种时间来源。`;
 }
 
 async function createRoom(request: Request, db: D1Database, body: Record<string, unknown>) {
   const name = cleanName(body.name);
   if (!name) return fail(request, "先给自己取一个昵称。");
+  const caseVersion = cleanText(body.clientVersion, 20) === CASE_VERSION ? CASE_VERSION : "fog-v1";
 
   let code = "";
   for (let attempt = 0; attempt < 12; attempt += 1) {
@@ -359,15 +133,16 @@ async function createRoom(request: Request, db: D1Database, body: Record<string,
 
   const now = Date.now();
   const playerId = crypto.randomUUID();
-  const playerToken = token();
+  const playerToken = sessionToken();
   await db.batch([
     db
       .prepare(
         `INSERT INTO rooms
-         (code, phase, phase_started_at, started, created_at, updated_at, expires_at)
-         VALUES (?, 0, 0, 0, ?, ?, ?)`,
+         (code, case_version, phase, phase_started_at, phase_ends_at, started,
+          created_at, updated_at, expires_at)
+         VALUES (?, ?, 0, 0, 0, 0, ?, ?, ?)`,
       )
-      .bind(code, now, now, now + roomLifetimeMs),
+      .bind(code, caseVersion, now, now, now + roomLifetimeMs),
     db
       .prepare(
         `INSERT INTO players
@@ -380,7 +155,7 @@ async function createRoom(request: Request, db: D1Database, body: Record<string,
   return json(request, {
     ok: true,
     identity: { mode: "host", roomCode: code, playerId, token: playerToken, name },
-    snapshot: await snapshot(db, code, playerId),
+    snapshot: await roomSnapshot(db, code, playerId),
   });
 }
 
@@ -389,25 +164,24 @@ async function joinRoom(request: Request, db: D1Database, body: Record<string, u
   const name = cleanName(body.name);
   if (code.length !== 6) return fail(request, "请输入正确的 6 位房间码。");
   if (!name) return fail(request, "先给自己取一个昵称。");
-
   const room = await findRoom(db, code);
   if (!room || room.expires_at < Date.now()) {
-    return fail(request, "没有找到这个房间，请让房主重新创建并分享最新链接。", 404);
+    return fail(request, "没有找到这个房间，请让房主重新分享最新链接。", 404);
   }
-
-  const playerResult = await db
-    .prepare("SELECT role_index FROM players WHERE room_code = ? ORDER BY role_index ASC")
-    .bind(code)
-    .all<{ role_index: number }>();
-  if (playerResult.results.length >= roles.length) {
-    return fail(request, "这个房间已经坐满了。", 409);
+  if (room.started) return fail(request, "本局已经开场；请使用原设备或原会话链接恢复座位。", 409);
+  if (room.case_version === CASE_VERSION && cleanText(body.clientVersion, 20) !== CASE_VERSION) {
+    return fail(request, "你的页面版本较旧，请刷新后重新加入。", 426);
   }
+  const players = await listPlayers(db, code);
+  if (players.length >= PLAYER_COUNT) return fail(request, "这个房间已经坐满了。", 409);
 
-  const usedRoles = new Set(playerResult.results.map((player) => player.role_index));
-  const roleIndex = roles.findIndex((_, index) => !usedRoles.has(index));
+  const usedSeats = new Set(players.map((player) => player.role_index));
+  const seatIndex = Array.from({ length: PLAYER_COUNT }, (_, index) => index).find(
+    (index) => !usedSeats.has(index),
+  );
   const now = Date.now();
   const playerId = crypto.randomUUID();
-  const playerToken = token();
+  const playerToken = sessionToken();
   await db.batch([
     db
       .prepare(
@@ -415,17 +189,303 @@ async function joinRoom(request: Request, db: D1Database, body: Record<string, u
          (id, room_code, token, name, ready, is_host, role_index, last_seen_at)
          VALUES (?, ?, ?, ?, 0, 0, ?, ?)`,
       )
-      .bind(playerId, code, playerToken, name, roleIndex, now),
+      .bind(playerId, code, playerToken, name, seatIndex ?? players.length, now),
     db
-      .prepare("UPDATE rooms SET updated_at = ?, expires_at = ? WHERE code = ?")
+      .prepare("UPDATE rooms SET revision = revision + 1, updated_at = ?, expires_at = ? WHERE code = ?")
       .bind(now, now + roomLifetimeMs, code),
   ]);
-
   return json(request, {
     ok: true,
     identity: { mode: "guest", roomCode: code, playerId, token: playerToken, name },
-    snapshot: await snapshot(db, code, playerId),
+    snapshot: await roomSnapshot(db, code, playerId),
   });
+}
+
+async function claimRequest(
+  db: D1Database,
+  room: RoomRow,
+  player: PlayerRow,
+  action: string,
+  requestId: string,
+  body: Record<string, unknown>,
+) {
+  if (room.case_version !== CASE_VERSION) return true;
+  if (!requestId) throw new Error("写操作缺少 requestId，请刷新页面后重试。");
+  const result = await db
+    .prepare(
+      `INSERT OR IGNORE INTO room_events
+       (id, room_code, player_id, event_type, payload_json, created_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    )
+    .bind(requestId, room.code, player.id, action, JSON.stringify(body).slice(0, 1200), Date.now())
+    .run();
+  return Number(result.meta.changes ?? 0) > 0;
+}
+
+async function startLegacyGame(db: D1Database, room: RoomRow) {
+  const players = await listPlayers(db, room.code);
+  const order = Array.from({ length: PLAYER_COUNT }, (_, index) => index);
+  for (let index = order.length - 1; index > 0; index -= 1) {
+    const random = crypto.getRandomValues(new Uint32Array(1))[0] / 2 ** 32;
+    const swap = Math.floor(random * (index + 1));
+    [order[index], order[swap]] = [order[swap], order[index]];
+  }
+  const now = Date.now();
+  await db.batch([
+    ...players.map((player, index) =>
+      db.prepare("UPDATE players SET role_index = ?, ready = 1 WHERE id = ?").bind(order[index], player.id),
+    ),
+    db
+      .prepare(
+        "UPDATE rooms SET started = 1, phase = 0, phase_started_at = ?, revision = revision + 1 WHERE code = ?",
+      )
+      .bind(now, room.code),
+  ]);
+  await addMessage(db, room.code, "host", "主持人 · 乌鸦", legacyPhases[0].text, null, "story-event");
+}
+
+async function legacyAction(
+  request: Request,
+  db: D1Database,
+  body: Record<string, unknown>,
+  action: string,
+  room: RoomRow,
+  player: PlayerRow,
+) {
+  if (action === "search") {
+    const clueId = cleanText(body.clueId, 40);
+    const clueRound = legacyClueRounds.get(clueId);
+    if (room.phase !== 2 && room.phase !== 4) return fail(request, "当前不是搜证环节。", 409);
+    if (!clueRound || clueRound !== (room.phase === 2 ? 1 : 2)) {
+      return fail(request, "这条线索不属于当前搜证轮次。", 409);
+    }
+    const clueIds = parseLegacyClueIds(player.clue_ids);
+    const count = clueIds.filter((id) => legacyClueRounds.get(id) === clueRound).length;
+    if (!clueIds.includes(clueId) && count >= 2) return fail(request, "本轮两次搜证机会已经用完。", 409);
+    if (!clueIds.includes(clueId)) {
+      clueIds.push(clueId);
+      await db.prepare("UPDATE players SET clue_ids = ? WHERE id = ?").bind(JSON.stringify(clueIds), player.id).run();
+    }
+  } else if (action === "vote") {
+    if (room.phase !== 6) return fail(request, "当前不是投票环节。", 409);
+    const targetId = cleanText(body.targetId, 80);
+    const players = await listPlayers(db, room.code);
+    if (!players.some((target) => target.id === targetId && target.id !== player.id)) {
+      return fail(request, "请选择房间里的其他玩家。", 409);
+    }
+    await db.prepare("UPDATE players SET vote_target = COALESCE(vote_target, ?) WHERE id = ?").bind(targetId, player.id).run();
+  } else if (action === "advance") {
+    if (!player.is_host) return fail(request, "只有房主可以推进流程。", 403);
+    if (room.phase >= legacyPhases.length - 1) return fail(request, "已经进入最终复盘。", 409);
+    if (room.phase === 6) {
+      const players = await listPlayers(db, room.code);
+      if (players.some((item) => !item.vote_target)) return fail(request, "等待全员完成投票。", 409);
+    }
+    const next = room.phase + 1;
+    await db.prepare("UPDATE rooms SET phase = ?, phase_started_at = ?, revision = revision + 1 WHERE code = ?").bind(next, Date.now(), room.code).run();
+    await addMessage(db, room.code, "host", "主持人 · 乌鸦", legacyPhases[next].text, null, "story-event");
+  } else {
+    return fail(request, "旧版房间不支持这个操作，请完成当前房间后创建新局。", 409);
+  }
+  await bumpRoom(db, room.code);
+  return json(request, { ok: true, snapshot: await roomSnapshot(db, room.code, player.id) });
+}
+
+async function v2Action(
+  request: Request,
+  db: D1Database,
+  body: Record<string, unknown>,
+  action: string,
+  room: RoomRow,
+  player: PlayerRow,
+) {
+  if (action === "confirm-phase" || action === "complete-question") {
+    const kind = action === "complete-question" ? "questioned" : phaseSubmissionKinds[room.phase];
+    if (action === "complete-question" && room.phase !== 4) return fail(request, "当前不是质询环节。", 409);
+    const now = Date.now();
+    await db.batch([
+      db
+        .prepare(
+          `INSERT OR IGNORE INTO phase_submissions
+           (room_code, player_id, phase, kind, payload_json, submitted_at)
+           VALUES (?, ?, ?, ?, '{}', ?)`,
+        )
+        .bind(room.code, player.id, room.phase, kind, now),
+      db
+        .prepare("UPDATE players SET last_confirmed_phase = MAX(last_confirmed_phase, ?) WHERE id = ?")
+        .bind(room.phase, player.id),
+    ]);
+  } else if (action === "reveal-identity") {
+    if (!room.started) return fail(request, "开局后才能公开身份。", 409);
+    await db.prepare("UPDATE players SET identity_revealed = 1 WHERE id = ?").bind(player.id).run();
+    await addMessage(db, room.code, "host", "主持人 · 乌鸦", `${player.name}主动公开身份：${roles[player.role_index].role} · ${roles[player.role_index].roleDescription}`, null, "system");
+  } else if (action === "search") {
+    const round = searchRoundsByPhase.get(room.phase);
+    if (!round) return fail(request, "当前不是搜证环节。", 409);
+    const location = cleanText(body.location, 40);
+    const validLocation = [...cluesById.values()].some((clue) => clue.round === round && clue.location === location);
+    if (!validLocation) return fail(request, "这个地点当前不可搜索。", 409);
+    const used = await db
+      .prepare(
+        "SELECT COUNT(*) AS count FROM room_clues WHERE room_code = ? AND round = ? AND discovered_by = ?",
+      )
+      .bind(room.code, round, player.id)
+      .first<{ count: number }>();
+    if (Number(used?.count ?? 0) >= 2) return fail(request, "本轮两点搜证行动已经用完。", 409);
+
+    let foundId = "";
+    for (let attempt = 0; attempt < 3 && !foundId; attempt += 1) {
+      const available = await db
+        .prepare(
+          `SELECT clue_id FROM room_clues WHERE room_code = ? AND round = ?
+           AND location_id = ? AND discovered_by IS NULL ORDER BY clue_id LIMIT 1`,
+        )
+        .bind(room.code, round, location)
+        .first<{ clue_id: string }>();
+      if (!available) return fail(request, "这个地点已经搜空，不会扣除行动点。", 409);
+      const result = await db
+        .prepare(
+          `UPDATE room_clues SET discovered_by = ?, discovered_at = ?
+           WHERE room_code = ? AND clue_id = ? AND discovered_by IS NULL`,
+        )
+        .bind(player.id, Date.now(), room.code, available.clue_id)
+        .run();
+      if (Number(result.meta.changes ?? 0) > 0) foundId = available.clue_id;
+    }
+    if (!foundId) return fail(request, "多人同时搜索产生冲突，请再试一次；行动点没有扣除。", 409);
+  } else if (action === "share-clue") {
+    if (room.phase >= 11) return fail(request, "复盘阶段不能修改线索状态。", 409);
+    const clueId = cleanText(body.clueId, 40);
+    const owned = await db
+      .prepare(
+        "SELECT clue_id FROM room_clues WHERE room_code = ? AND clue_id = ? AND discovered_by = ?",
+      )
+      .bind(room.code, clueId, player.id)
+      .first<{ clue_id: string }>();
+    if (!owned) return fail(request, "你只能公开自己发现的线索。", 403);
+    const clue = cluesById.get(clueId);
+    await db
+      .prepare(
+        `UPDATE room_clues SET shared_at = COALESCE(shared_at, ?), shared_by = COALESCE(shared_by, ?)
+         WHERE room_code = ? AND clue_id = ?`,
+      )
+      .bind(Date.now(), player.id, room.code, clueId)
+      .run();
+    if (clue) {
+      await addMessage(db, room.code, "host", "主持人 · 乌鸦", `${player.name}公开线索《${clue.title}》：${clue.text}`, player.id, "clue-share", { clueId });
+    }
+  } else if (action === "complete-turn") {
+    try {
+      await completeTurn(db, room, player.id);
+    } catch (error) {
+      return fail(request, error instanceof Error ? error.message : "无法完成当前陈述。", 409);
+    }
+  } else if (action === "move-timeline") {
+    if (room.phase !== 7) return fail(request, "当前不是时间线协作阶段。", 409);
+    const eventId = cleanText(body.eventId, 40);
+    if (!timelineEvents.some((event) => event.id === eventId)) return fail(request, "时间线事件不存在。", 409);
+    const standardSlot = cleanText(body.standardSlot, 10);
+    const clockSlot = cleanText(body.clockSlot, 10);
+    await db
+      .prepare(
+        `INSERT INTO timeline_placements
+         (room_code, event_id, standard_slot, clock_slot, updated_by, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(room_code, event_id) DO UPDATE SET
+         standard_slot = excluded.standard_slot, clock_slot = excluded.clock_slot,
+         updated_by = excluded.updated_by, updated_at = excluded.updated_at`,
+      )
+      .bind(room.code, eventId, standardSlot, clockSlot, player.id, Date.now())
+      .run();
+  } else if (action === "submit-timeline") {
+    if (room.phase !== 7) return fail(request, "当前不是时间线协作阶段。", 409);
+    const count = await db
+      .prepare("SELECT COUNT(*) AS count FROM timeline_placements WHERE room_code = ? AND standard_slot != '' AND clock_slot != ''")
+      .bind(room.code)
+      .first<{ count: number }>();
+    if (Number(count?.count ?? 0) < timelineEvents.length) return fail(request, "请先为六个事件填写两种时间。", 409);
+    await db
+      .prepare(
+        `INSERT OR IGNORE INTO phase_submissions
+         (room_code, player_id, phase, kind, payload_json, submitted_at)
+         VALUES (?, ?, 7, 'timeline', '{}', ?)`,
+      )
+      .bind(room.code, player.id, Date.now())
+      .run();
+  } else if (action === "reveal-evidence") {
+    if (room.phase !== 8) return fail(request, "角色私证只能在秘密陈述阶段公开。", 409);
+    const evidence = await db
+      .prepare("SELECT evidence_id FROM player_evidence WHERE room_code = ? AND player_id = ?")
+      .bind(room.code, player.id)
+      .first<{ evidence_id: string }>();
+    if (!evidence) return fail(request, "没有找到你的角色私证。", 404);
+    await db.batch([
+      db
+        .prepare("UPDATE player_evidence SET revealed_at = COALESCE(revealed_at, ?) WHERE room_code = ? AND player_id = ?")
+        .bind(Date.now(), room.code, player.id),
+      db.prepare("UPDATE players SET reserved_secret = 0 WHERE id = ?").bind(player.id),
+    ]);
+    const item = privateEvidence.find((entry) => entry.id === evidence.evidence_id);
+    if (item) await addMessage(db, room.code, "host", "主持人 · 乌鸦", `${player.name}公开角色私证《${item.title}》：${item.text}`, player.id, "clue-share", { evidenceId: item.id });
+  } else if (action === "reserve-secret") {
+    if (room.phase !== 8) return fail(request, "当前不是秘密陈述阶段。", 409);
+    await db.prepare("UPDATE players SET reserved_secret = 1 WHERE id = ?").bind(player.id).run();
+  } else if (action === "submit-deduction") {
+    if (room.phase !== 10) return fail(request, "当前不是封存答案阶段。", 409);
+    const suspectPlayerId = cleanText(body.suspectPlayerId, 80);
+    const weapon = cleanText(body.weapon, 40);
+    const escapeMethod = cleanText(body.escapeMethod, 40);
+    const deathTime = cleanText(body.deathTime, 40);
+    const letterAuthorPlayerId = cleanText(body.letterAuthorPlayerId, 80);
+    const players = await listPlayers(db, room.code);
+    if (!players.some((item) => item.id === suspectPlayerId) || !players.some((item) => item.id === letterAuthorPlayerId)) {
+      return fail(request, "凶手与匿名信作者必须选择房间内玩家。", 409);
+    }
+    if (!deductionOptions.weapons.includes(weapon) || !deductionOptions.escapes.includes(escapeMethod) || !deductionOptions.deathTimes.includes(deathTime)) {
+      return fail(request, "答案选项无效，请刷新页面后重新选择。", 409);
+    }
+    const result = await db
+      .prepare(
+        `INSERT OR IGNORE INTO deductions
+         (room_code, player_id, suspect_player_id, weapon, escape_method, death_time,
+          letter_author_player_id, submitted_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .bind(room.code, player.id, suspectPlayerId, weapon, escapeMethod, deathTime, letterAuthorPlayerId, Date.now())
+      .run();
+    if (Number(result.meta.changes ?? 0) === 0) return fail(request, "你的答案已经封存，不能修改。", 409);
+    const submitted = await db.prepare("SELECT COUNT(*) AS count FROM deductions WHERE room_code = ?").bind(room.code).first<{ count: number }>();
+    if (Number(submitted?.count ?? 0) >= PLAYER_COUNT) await calculateResult(db, room.code);
+  } else if (action === "advance") {
+    if (!player.is_host) return fail(request, "只有房主可以请求推进流程。", 403);
+    const gate = await phaseGate(db, room);
+    if (!gate.allowed) return fail(request, gate.reason, 409);
+    if (room.phase === 10) await calculateResult(db, room.code);
+    else await advanceIfAllowed(db, room);
+  } else if (action === "pause") {
+    if (!player.is_host) return fail(request, "只有房主可以暂停房间。", 403);
+    try {
+      await pauseRoom(db, room);
+    } catch (error) {
+      return fail(request, error instanceof Error ? error.message : "无法暂停。", 409);
+    }
+  } else if (action === "resume") {
+    if (!player.is_host) return fail(request, "只有房主可以恢复房间。", 403);
+    try {
+      await resumeRoom(db, room);
+    } catch (error) {
+      return fail(request, error instanceof Error ? error.message : "无法恢复。", 409);
+    }
+  } else if (action === "request-hint") {
+    if (room.hint_level >= 3) return fail(request, "本阶段的三级提示已经全部释放。", 409);
+    const level = room.hint_level + 1;
+    await db.prepare("UPDATE rooms SET hint_level = ?, revision = revision + 1 WHERE code = ?").bind(level, room.code).run();
+    await addMessage(db, room.code, "host", "主持人 · 乌鸦", `【${level} 级提示】${phaseHints[room.phase]?.[level - 1]}`, null, "host");
+  } else {
+    return fail(request, "未知的房间操作。", 400);
+  }
+  await bumpRoom(db, room.code);
+  return json(request, { ok: true, snapshot: await roomSnapshot(db, room.code, player.id) });
 }
 
 export async function OPTIONS(request: Request) {
@@ -436,30 +496,24 @@ export async function GET(request: Request) {
   try {
     const db = database();
     await ensureSchema(db);
-    await cleanup(db);
+    await cleanupExpiredRooms(db);
     const url = new URL(request.url);
     const code = cleanCode(url.searchParams.get("roomCode"));
     const playerId = cleanText(url.searchParams.get("playerId"), 80);
     const playerToken = cleanText(url.searchParams.get("token"), 80);
     const player = await authenticate(db, code, playerId, playerToken);
     if (!player) return fail(request, "房间会话已失效，请重新加入。", 401);
-
     const now = Date.now();
     await db.batch([
       db.prepare("UPDATE players SET last_seen_at = ? WHERE id = ?").bind(now, player.id),
-      db
-        .prepare("UPDATE rooms SET updated_at = ?, expires_at = ? WHERE code = ?")
-        .bind(now, now + roomLifetimeMs, code),
+      db.prepare("UPDATE rooms SET updated_at = ?, expires_at = ? WHERE code = ?").bind(now, now + roomLifetimeMs, code),
     ]);
-    const roomSnapshot = await snapshot(db, code, playerId);
-    if (!roomSnapshot) return fail(request, "房间已结束。", 410);
-    return json(request, { ok: true, snapshot: roomSnapshot });
+    await maybeTick(db, code);
+    const snapshot = await roomSnapshot(db, code, playerId);
+    if (!snapshot) return fail(request, "房间已结束。", 410);
+    return json(request, { ok: true, snapshot });
   } catch (error) {
-    return fail(
-      request,
-      error instanceof Error ? error.message : "房间服务器暂时不可用。",
-      500,
-    );
+    return fail(request, error instanceof Error ? error.message : "房间服务器暂时不可用。", 500);
   }
 }
 
@@ -467,10 +521,9 @@ export async function POST(request: Request) {
   try {
     const db = database();
     await ensureSchema(db);
-    await cleanup(db);
+    await cleanupExpiredRooms(db);
     const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
-    const action = cleanText(body.action, 20);
-
+    const action = cleanText(body.action, 30);
     if (action === "create") return createRoom(request, db, body);
     if (action === "join") return joinRoom(request, db, body);
 
@@ -479,144 +532,69 @@ export async function POST(request: Request) {
     const playerToken = cleanText(body.token, 80);
     const player = await authenticate(db, code, playerId, playerToken);
     if (!player) return fail(request, "房间会话已失效，请重新加入。", 401);
-
+    let room = await findRoom(db, code);
+    if (!room) return fail(request, "房间已结束。", 410);
+    await maybeTick(db, code);
+    room = (await findRoom(db, code)) ?? room;
     const now = Date.now();
-    await db
-      .prepare("UPDATE players SET last_seen_at = ? WHERE id = ?")
-      .bind(now, player.id)
-      .run();
+    await db.prepare("UPDATE players SET last_seen_at = ? WHERE id = ?").bind(now, player.id).run();
 
     if (action === "leave") {
-      if (player.is_host) {
-        await db.batch([
-          db.prepare("DELETE FROM messages WHERE room_code = ?").bind(code),
-          db.prepare("DELETE FROM players WHERE room_code = ?").bind(code),
-          db.prepare("DELETE FROM rooms WHERE code = ?").bind(code),
-        ]);
+      if (!room.started) {
+        if (player.is_host) await db.prepare("DELETE FROM rooms WHERE code = ?").bind(code).run();
+        else await db.prepare("DELETE FROM players WHERE id = ?").bind(player.id).run();
       } else {
-        await db.prepare("DELETE FROM players WHERE id = ?").bind(player.id).run();
+        await db.prepare("UPDATE players SET last_seen_at = 0 WHERE id = ?").bind(player.id).run();
       }
       return json(request, { ok: true });
     }
 
     if (action === "ready") {
-      if (!player.is_host) {
-        await db
-          .prepare("UPDATE players SET ready = ? WHERE id = ?")
-          .bind(body.ready ? 1 : 0, player.id)
-          .run();
+      if (!room.started && !player.is_host) {
+        await db.prepare("UPDATE players SET ready = ? WHERE id = ?").bind(body.ready ? 1 : 0, player.id).run();
+        await bumpRoom(db, code);
       }
-    } else if (action === "chat") {
-      const text = cleanText(body.text, 280);
-      if (!text) return fail(request, "消息不能为空。");
-      await addMessage(db, code, "player", player.name, text, player.id);
-      await addMessage(db, code, "host", "主持人 · 乌鸦", hostReply(player.name, text));
-    } else if (action === "search") {
-      const clueId = cleanText(body.clueId, 40);
-      const clueRound = legacyClueRounds.get(clueId);
-      const room = await findRoom(db, code);
-      if (!room || (room.phase !== 2 && room.phase !== 4)) {
-        return fail(request, "当前不是搜证环节。", 409);
-      }
-      if (!clueRound || clueRound !== (room.phase === 2 ? 1 : 2)) {
-        return fail(request, "这条线索不属于当前搜证轮次。", 409);
-      }
-      const clueIds = parseLegacyClueIds(player.clue_ids);
-      const roundCount = clueIds.filter((id) => legacyClueRounds.get(id) === clueRound).length;
-      if (!clueIds.includes(clueId) && roundCount >= 2) {
-        return fail(request, "本轮两次搜证机会已经用完。", 409);
-      }
-      if (!clueIds.includes(clueId)) {
-        clueIds.push(clueId);
-        await db
-          .prepare("UPDATE players SET clue_ids = ? WHERE id = ?")
-          .bind(JSON.stringify(clueIds), player.id)
-          .run();
-      }
-    } else if (action === "vote") {
-      const room = await findRoom(db, code);
-      if (!room || room.phase !== 6) return fail(request, "当前不是投票环节。", 409);
-      const targetId = cleanText(body.targetId, 80);
-      if (!targetId || targetId === player.id) return fail(request, "请选择另一名玩家。");
-      const target = await db
-        .prepare("SELECT id FROM players WHERE room_code = ? AND id = ?")
-        .bind(code, targetId)
-        .first<{ id: string }>();
-      if (!target) return fail(request, "被投票玩家不在房间中。", 404);
-      await db
-        .prepare("UPDATE players SET vote_target = ? WHERE id = ?")
-        .bind(targetId, player.id)
-        .run();
-    } else if (action === "start") {
-      if (!player.is_host) return fail(request, "只有房主可以开场。", 403);
-      const playerResult = await db
-        .prepare("SELECT id, ready, is_host FROM players WHERE room_code = ? ORDER BY role_index")
-        .bind(code)
-        .all<{ id: string; ready: number; is_host: number }>();
-      const everyoneReady =
-        playerResult.results.length === roles.length &&
-        playerResult.results.every((item) => item.is_host || item.ready);
-      if (!everyoneReady) return fail(request, "《雾港来信》需要六人到齐，且所有玩家都已准备。", 409);
-      const narration = cleanText(body.narration, 1200);
-      const roleOrder = Array.from({ length: roles.length }, (_, index) => index);
-      for (let index = roleOrder.length - 1; index > 0; index -= 1) {
-        const randomByte = crypto.getRandomValues(new Uint8Array(1))[0];
-        const swapIndex = randomByte % (index + 1);
-        [roleOrder[index], roleOrder[swapIndex]] = [roleOrder[swapIndex], roleOrder[index]];
-      }
-      await db.batch([
-        db
-          .prepare(
-            "UPDATE rooms SET phase = 0, phase_started_at = ?, started = 1, updated_at = ? WHERE code = ?",
-          )
-          .bind(now, now, code),
-        db.prepare("DELETE FROM messages WHERE room_code = ?").bind(code),
-        ...playerResult.results.map((item, index) =>
-          db
-            .prepare(
-              "UPDATE players SET role_index = ?, clue_ids = '[]', vote_target = NULL WHERE id = ?",
-            )
-            .bind(roleOrder[index], item.id),
-        ),
-      ]);
-      if (narration) await addMessage(db, code, "host", "主持人 · 乌鸦", narration);
-    } else if (action === "advance") {
-      if (!player.is_host) return fail(request, "只有房主可以推进游戏。", 403);
-      const room = await findRoom(db, code);
-      if (!room) return fail(request, "房间已结束。", 410);
-      const phase = Math.max(0, Math.min(7, Math.floor(Number(body.phase) || 0)));
-      if (phase !== room.phase + 1) return fail(request, "游戏只能按顺序推进。", 409);
-      if (room.phase === 6 && phase === 7) {
-        const voteCount = await db
-          .prepare(
-            "SELECT COUNT(*) AS count FROM players WHERE room_code = ? AND vote_target IS NOT NULL",
-          )
-          .bind(code)
-          .first<{ count: number }>();
-        if ((voteCount?.count ?? 0) !== roles.length) {
-          return fail(request, "需要六位玩家全部完成投票后才能揭晓真相。", 409);
-        }
-      }
-      const narration = cleanText(body.narration, 1200);
-      await db
-        .prepare("UPDATE rooms SET phase = ?, phase_started_at = ?, updated_at = ? WHERE code = ?")
-        .bind(phase, now, now, code)
-        .run();
-      if (narration) await addMessage(db, code, "host", "主持人 · 乌鸦", narration);
-    } else {
-      return fail(request, "不支持的房间操作。");
+      return json(request, { ok: true, snapshot: await roomSnapshot(db, code, player.id) });
     }
 
-    await db
-      .prepare("UPDATE rooms SET updated_at = ?, expires_at = ? WHERE code = ?")
-      .bind(now, now + roomLifetimeMs, code)
-      .run();
-    return json(request, { ok: true, snapshot: await snapshot(db, code, playerId) });
+    if (action === "chat") {
+      const text = cleanText(body.text, 280);
+      if (!text) return fail(request, "消息不能为空。");
+      await addMessage(db, code, "player", player.name, text, player.id, "chat");
+      await addMessage(db, code, "host", "主持人 · 乌鸦", hostReply(player.name, text, room.phase), null, "host");
+      await bumpRoom(db, code);
+      return json(request, { ok: true, snapshot: await roomSnapshot(db, code, player.id) });
+    }
+
+    if (action === "start") {
+      if (!player.is_host) return fail(request, "只有房主可以开场。", 403);
+      if (room.started) {
+        return json(request, { ok: true, snapshot: await roomSnapshot(db, code, player.id) });
+      }
+      const players = await listPlayers(db, code);
+      if (players.length !== PLAYER_COUNT || players.some((item) => !item.ready)) {
+        return fail(request, "六人到齐并全部准备后才能开场。", 409);
+      }
+      const requestId = cleanText(body.requestId, 80);
+      if (!(await claimRequest(db, room, player, action, requestId, body))) {
+        return json(request, { ok: true, snapshot: await roomSnapshot(db, code, player.id) });
+      }
+      if (room.case_version === CASE_VERSION) await seedV2Game(db, code);
+      else await startLegacyGame(db, room);
+      return json(request, { ok: true, snapshot: await roomSnapshot(db, code, player.id) });
+    }
+
+    const requestId = cleanText(body.requestId, 80);
+    try {
+      if (!(await claimRequest(db, room, player, action, requestId, body))) {
+        return json(request, { ok: true, snapshot: await roomSnapshot(db, code, player.id) });
+      }
+    } catch (error) {
+      return fail(request, error instanceof Error ? error.message : "请求无法验证。", 400);
+    }
+    if (room.case_version !== CASE_VERSION) return legacyAction(request, db, body, action, room, player);
+    return v2Action(request, db, body, action, room, player);
   } catch (error) {
-    return fail(
-      request,
-      error instanceof Error ? error.message : "房间服务器暂时不可用。",
-      500,
-    );
+    return fail(request, error instanceof Error ? error.message : "房间服务器暂时不可用。", 500);
   }
 }

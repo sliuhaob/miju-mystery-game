@@ -49,11 +49,15 @@ export type RoleDossier = {
   roleDescription: string;
   initial: string;
   publicProfile: string;
+  background: string;
+  relationships: string[];
   openingScript: string;
   secret: string;
   objectives: string[];
   timeline: string[];
   secondAct: string;
+  forcedDisclosure: string;
+  endings: [string, string, string, string];
 };
 
 export type PrivateEvidence = {
@@ -61,4 +65,31 @@ export type PrivateEvidence = {
   role: string;
   title: string;
   text: string;
+};
+
+export type TimelineEvent = {
+  id: string;
+  label: string;
+};
+
+export type TimelinePlacement = {
+  eventId: string;
+  standardSlot: string;
+  clockSlot: string;
+  updatedBy?: string;
+};
+
+export type DeductionInput = {
+  suspectPlayerId: string;
+  weapon: string;
+  escapeMethod: string;
+  deathTime: string;
+  letterAuthorPlayerId: string;
+};
+
+export type TeamResult = {
+  score: number;
+  outcome: string;
+  outcomeTitle: string;
+  summary: string;
 };

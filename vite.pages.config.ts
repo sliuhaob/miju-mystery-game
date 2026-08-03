@@ -5,7 +5,7 @@ export default defineConfig({
   root: "github-pages",
   base: "/miju-mystery-game/",
   plugins: [react()],
-  publicDir: false,
+  publicDir: "../public",
   build: {
     outDir: "../github-pages-dist",
     emptyOutDir: true,

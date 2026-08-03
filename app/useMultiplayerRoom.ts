@@ -1,26 +1,49 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { ClueItem, TruthContent } from "./game/types";
+import type {
+  ClueItem,
+  DeductionInput,
+  PrivateEvidence,
+  TeamResult,
+  TimelineEvent,
+  TimelinePlacement,
+  TruthContent,
+} from "./game/types";
 
 export type ConnectionStatus = "idle" | "connecting" | "connected" | "error";
+
+export type VisibleClue = ClueItem & {
+  discoveredBy?: string | null;
+  sharedAt?: number | null;
+};
 
 export type RoomPlayer = {
   id: string;
   name: string;
   ready: boolean;
   isHost: boolean;
+  online?: boolean;
   role?: string;
   roleDescription?: string;
   initial: string;
+  identityRevealed?: boolean;
+  lastConfirmedPhase?: number;
+  reservedSecret?: boolean;
   publicProfile?: string;
+  background?: string;
+  relationships?: string[];
   openingScript?: string;
   secret?: string;
   objectives?: string[];
   timeline?: string[];
   secondAct?: string;
+  forcedDisclosure?: string;
   clueIds?: string[];
-  clues?: ClueItem[];
+  clues?: VisibleClue[];
+  privateEvidence?: PrivateEvidence & { revealed: boolean };
+  hasSubmittedDeduction?: boolean;
+  submittedPhases?: Array<{ phase: number; kind: string }>;
   hasVoted?: boolean;
 };
 
@@ -29,25 +52,67 @@ export type RoomMessage = {
   speaker: "host" | "player";
   sender: string;
   text: string;
+  kind?: string;
+  payload?: Record<string, unknown>;
   stamp: string;
 };
 
-type RoomSnapshot = {
+export type RoomSnapshot = {
+  buildVersion?: string;
+  caseVersion?: string;
   roomCode: string;
   players: RoomPlayer[];
+  self?: RoomPlayer;
   messages: RoomMessage[];
   phase: number;
+  phaseCount?: number;
   phaseStartedAt: number;
+  phaseEndsAt?: number;
+  paused?: boolean;
+  pausedAt?: number | null;
+  hintLevel?: number;
+  currentHint?: string;
+  turnIndex?: number;
+  turnEndsAt?: number;
+  currentTurnPlayerId?: string;
+  revision?: number;
   started: boolean;
-  votesSubmitted: number;
-  voteResults: Array<{
-    targetId: string;
-    name: string;
-    role?: string;
-    votes: number;
+  gate?: { allowed: boolean; reason: string; progress: number; target: number };
+  searchLocations?: Array<{ round: number; location: string; total: number; remaining: number }>;
+  publicClues?: VisibleClue[];
+  publicEvidence?: Array<PrivateEvidence & { playerId: string; playerName: string; forced: boolean }>;
+  timeline?: {
+    events: TimelineEvent[];
+    slots: string[];
+    placements: TimelinePlacement[];
+    submitted: boolean;
+  };
+  deductionOptions?: { weapons: string[]; escapes: string[]; deathTimes: string[] };
+  deductionsSubmitted?: number;
+  deductionResults?: Array<{
+    playerId: string;
+    playerName?: string;
+    suspectName?: string;
+    weapon: string;
+    escapeMethod: string;
+    deathTime: string;
+    letterAuthorName?: string;
   }>;
-  solved: boolean;
+  votesSubmitted?: number;
+  voteResults?: Array<{ targetId: string; name: string; role?: string; votes: number }>;
+  solved?: boolean;
+  result?: TeamResult;
   truth?: TruthContent;
+  reviewRoles?: Array<{
+    playerId: string;
+    playerName: string;
+    role: string;
+    roleDescription: string;
+    secret: string;
+    ending: string;
+    marks: number;
+    tasksTotal: number;
+  }>;
 };
 
 type RoomIdentity = {
@@ -65,10 +130,12 @@ type ApiResponse = {
   snapshot?: RoomSnapshot;
 };
 
-const sessionKey = "miju-room-session-v2";
+const localSessionKey = "miju-room-identity-v3";
+const oldSessionKey = "miju-room-session-v2";
 const hostedApiOrigin = "https://miju-mystery-0727.red-dill-8310.chatgpt.site";
-const requestTimeoutMs = 10_000;
+const requestTimeoutMs = 12_000;
 const syncIntervalMs = 1_800;
+const clientVersion = "fog-v2";
 
 function apiEndpoint() {
   if (typeof window === "undefined") return "/api/room";
@@ -91,7 +158,6 @@ async function roomRequest(
 ): Promise<ApiResponse> {
   const controller = new AbortController();
   const timeout = window.setTimeout(() => controller.abort(), requestTimeoutMs);
-
   try {
     const url = new URL(apiEndpoint(), window.location.href);
     const init: RequestInit = {
@@ -99,22 +165,16 @@ async function roomRequest(
       headers: { "Content-Type": "application/json" },
       signal: controller.signal,
     };
-
     if (method === "GET") {
       Object.entries(payload).forEach(([key, value]) => {
-        if (value !== undefined && value !== null) {
-          url.searchParams.set(key, String(value));
-        }
+        if (value !== undefined && value !== null) url.searchParams.set(key, String(value));
       });
     } else {
       init.body = JSON.stringify(payload);
     }
-
     const response = await fetch(url, init);
     const data = (await response.json().catch(() => ({}))) as ApiResponse;
-    if (!response.ok || !data.ok) {
-      throw new Error(data.error || `房间服务器返回错误（${response.status}）`);
-    }
+    if (!response.ok || !data.ok) throw new Error(data.error || `房间服务器返回错误（${response.status}）`);
     return data;
   } catch (requestError) {
     if (requestError instanceof DOMException && requestError.name === "AbortError") {
@@ -129,59 +189,37 @@ async function roomRequest(
 export function useMultiplayerRoom() {
   const [mode, setMode] = useState<"idle" | "host" | "guest">("idle");
   const [status, setStatus] = useState<ConnectionStatus>("idle");
+  const [snapshot, setSnapshot] = useState<RoomSnapshot | null>(null);
   const [roomCode, setRoomCode] = useState("");
   const [selfId, setSelfId] = useState("");
-  const [players, setPlayers] = useState<RoomPlayer[]>([]);
-  const [messages, setMessages] = useState<RoomMessage[]>([]);
-  const [phase, setPhase] = useState(0);
-  const [phaseStartedAt, setPhaseStartedAt] = useState(0);
-  const [started, setStarted] = useState(false);
-  const [votesSubmitted, setVotesSubmitted] = useState(0);
-  const [voteResults, setVoteResults] = useState<RoomSnapshot["voteResults"]>([]);
-  const [solved, setSolved] = useState(false);
-  const [truth, setTruth] = useState<TruthContent | null>(null);
   const [error, setError] = useState("");
   const identityRef = useRef<RoomIdentity | null>(null);
   const failedSyncsRef = useRef(0);
 
-  const applySnapshot = useCallback((snapshot: RoomSnapshot) => {
-    setRoomCode(snapshot.roomCode);
-    setPlayers(snapshot.players);
-    setMessages(snapshot.messages);
-    setPhase(snapshot.phase);
-    setPhaseStartedAt(snapshot.phaseStartedAt);
-    setStarted(snapshot.started);
-    setVotesSubmitted(snapshot.votesSubmitted);
-    setVoteResults(snapshot.voteResults);
-    setSolved(snapshot.solved);
-    setTruth(snapshot.truth ?? null);
+  const applySnapshot = useCallback((next: RoomSnapshot) => {
+    setSnapshot(next);
+    setRoomCode(next.roomCode);
   }, []);
 
   const rememberIdentity = useCallback((identity: RoomIdentity) => {
     identityRef.current = identity;
     setMode(identity.mode);
-    setRoomCode(identity.roomCode);
     setSelfId(identity.playerId);
-    window.sessionStorage.setItem(sessionKey, JSON.stringify(identity));
+    setRoomCode(identity.roomCode);
+    window.localStorage.setItem(localSessionKey, JSON.stringify(identity));
+    window.sessionStorage.removeItem(oldSessionKey);
   }, []);
 
   const resetLocal = useCallback(() => {
     identityRef.current = null;
     failedSyncsRef.current = 0;
-    window.sessionStorage.removeItem(sessionKey);
+    window.localStorage.removeItem(localSessionKey);
+    window.sessionStorage.removeItem(oldSessionKey);
     setMode("idle");
     setStatus("idle");
+    setSnapshot(null);
     setRoomCode("");
     setSelfId("");
-    setPlayers([]);
-    setMessages([]);
-    setPhase(0);
-    setPhaseStartedAt(0);
-    setStarted(false);
-    setVotesSubmitted(0);
-    setVoteResults([]);
-    setSolved(false);
-    setTruth(null);
     setError("");
   }, []);
 
@@ -216,87 +254,75 @@ export function useMultiplayerRoom() {
   const runAction = useCallback(
     async (action: string, fields: Record<string, unknown> = {}) => {
       const identity = identityRef.current;
-      if (!identity) return;
-
+      if (!identity) return false;
+      const payload = {
+        action,
+        roomCode: identity.roomCode,
+        playerId: identity.playerId,
+        token: identity.token,
+        requestId: crypto.randomUUID(),
+        ...fields,
+      };
       try {
-        const data = await roomRequest("POST", {
-          action,
-          roomCode: identity.roomCode,
-          playerId: identity.playerId,
-          token: identity.token,
-          ...fields,
-        });
+        let data: ApiResponse;
+        try {
+          data = await roomRequest("POST", payload);
+        } catch {
+          data = await roomRequest("POST", payload);
+        }
         if (data.snapshot) applySnapshot(data.snapshot);
         setStatus("connected");
         setError("");
+        return true;
       } catch (actionError) {
         setStatus("error");
         setError(actionError instanceof Error ? actionError.message : "操作未能同步，请重试。");
+        return false;
       }
     },
     [applySnapshot],
   );
 
   useEffect(() => {
-    const rawSession = window.sessionStorage.getItem(sessionKey);
-    if (!rawSession) return;
-    let restoreTimer: number | undefined;
-
+    const raw = window.localStorage.getItem(localSessionKey) ?? window.sessionStorage.getItem(oldSessionKey);
+    if (!raw) return;
+    let timer: number | undefined;
     try {
-      const identity = JSON.parse(rawSession) as RoomIdentity;
+      const identity = JSON.parse(raw) as RoomIdentity;
       const invitedRoom = safeRoomCode(new URLSearchParams(window.location.search).get("room") || "");
-      if (
-        !identity.token ||
-        !identity.playerId ||
-        !identity.roomCode ||
-        (invitedRoom && invitedRoom !== identity.roomCode)
-      ) {
-        window.sessionStorage.removeItem(sessionKey);
-        return;
-      }
-      restoreTimer = window.setTimeout(() => {
+      if (!identity.token || !identity.playerId || !identity.roomCode || (invitedRoom && invitedRoom !== identity.roomCode)) return;
+      timer = window.setTimeout(() => {
         rememberIdentity(identity);
         setStatus("connecting");
         void syncIdentity(identity);
       }, 0);
     } catch {
-      window.sessionStorage.removeItem(sessionKey);
+      window.localStorage.removeItem(localSessionKey);
+      window.sessionStorage.removeItem(oldSessionKey);
     }
     return () => {
-      if (restoreTimer !== undefined) window.clearTimeout(restoreTimer);
+      if (timer !== undefined) window.clearTimeout(timer);
     };
   }, [rememberIdentity, syncIdentity]);
 
   useEffect(() => {
-    const identity = identityRef.current;
-    if (!identity || mode === "idle") return;
+    if (mode === "idle") return;
     const timer = window.setInterval(() => {
-      const currentIdentity = identityRef.current;
-      if (currentIdentity) void syncIdentity(currentIdentity, true);
+      const identity = identityRef.current;
+      if (identity) void syncIdentity(identity, true);
     }, syncIntervalMs);
     return () => window.clearInterval(timer);
   }, [mode, syncIdentity]);
 
   const hostRoom = useCallback(
     async (displayName: string) => {
-      const currentIdentity = identityRef.current;
-      if (currentIdentity?.mode === "host") {
-        setStatus("connecting");
-        setError("");
-        void syncIdentity(currentIdentity);
-        return;
-      }
       const name = safeName(displayName);
-      if (!name) {
-        setError("先给自己取一个昵称。");
-        return;
-      }
-
+      if (!name) return setError("先给自己取一个昵称。");
       resetLocal();
       setMode("host");
       setStatus("connecting");
       try {
-        const data = await roomRequest("POST", { action: "create", name });
+        const data = await roomRequest("POST", { action: "create", name, clientVersion });
         if (!data.identity || !data.snapshot) throw new Error("房间创建失败，请重试。");
         rememberIdentity(data.identity);
         applySnapshot(data.snapshot);
@@ -307,43 +333,31 @@ export function useMultiplayerRoom() {
         setError(createError instanceof Error ? createError.message : "房间创建失败，请重试。");
       }
     },
-    [applySnapshot, rememberIdentity, resetLocal, syncIdentity],
+    [applySnapshot, rememberIdentity, resetLocal],
   );
 
   const joinRoom = useCallback(
     async (codeInput: string, displayName: string) => {
       const code = safeRoomCode(codeInput);
       const currentIdentity = identityRef.current;
-      if (currentIdentity && currentIdentity.roomCode === code) {
+      if (currentIdentity?.roomCode === code) {
         setStatus("connecting");
-        setError("");
-        void syncIdentity(currentIdentity);
-        return;
+        return void syncIdentity(currentIdentity);
       }
-
       const name = safeName(displayName);
-      if (code.length !== 6) {
-        setError("请输入 6 位房间码。");
-        return;
-      }
-      if (!name) {
-        setError("先给自己取一个昵称。");
-        return;
-      }
-
+      if (code.length !== 6) return setError("请输入 6 位房间码。");
+      if (!name) return setError("先给自己取一个昵称。");
       resetLocal();
       setMode("guest");
-      setRoomCode(code);
       setStatus("connecting");
       try {
-        const data = await roomRequest("POST", { action: "join", roomCode: code, name });
+        const data = await roomRequest("POST", { action: "join", roomCode: code, name, clientVersion });
         if (!data.identity || !data.snapshot) throw new Error("加入房间失败，请重试。");
         rememberIdentity(data.identity);
         applySnapshot(data.snapshot);
         setStatus("connected");
       } catch (joinError) {
         setMode("idle");
-        setRoomCode(code);
         setStatus("error");
         setError(joinError instanceof Error ? joinError.message : "加入房间失败，请重试。");
       }
@@ -359,71 +373,17 @@ export function useMultiplayerRoom() {
         roomCode: identity.roomCode,
         playerId: identity.playerId,
         token: identity.token,
+        requestId: crypto.randomUUID(),
       }).catch(() => undefined);
     }
     resetLocal();
   }, [resetLocal]);
 
-  const setReady = useCallback(
-    (ready: boolean) => {
-      void runAction("ready", { ready });
-    },
-    [runAction],
-  );
-
-  const sendChat = useCallback(
-    (rawText: string) => {
-      const text = rawText.trim().slice(0, 280);
-      if (text) void runAction("chat", { text });
-    },
-    [runAction],
-  );
-
-  const startGame = useCallback(
-    (introText: string) => {
-      void runAction("start", { narration: introText.slice(0, 1200) });
-    },
-    [runAction],
-  );
-
-  const advancePhase = useCallback(
-    (nextPhase: number, narration: string) => {
-      void runAction("advance", {
-        phase: Math.max(0, Math.min(7, Math.floor(nextPhase))),
-        narration: narration.slice(0, 1200),
-      });
-    },
-    [runAction],
-  );
-
-  const searchClue = useCallback(
-    (clueId: string) => {
-      void runAction("search", { clueId });
-    },
-    [runAction],
-  );
-
-  const submitVote = useCallback(
-    (targetId: string) => {
-      void runAction("vote", { targetId });
-    },
-    [runAction],
-  );
-
-  const canStart = useMemo(
-    () =>
-      mode === "host" &&
-      status === "connected" &&
-      players.length === 6 &&
-      players.every((player) => player.isHost || player.ready),
-    [mode, players, status],
-  );
-
   const self = useMemo(
-    () => players.find((player) => player.id === selfId),
-    [players, selfId],
+    () => snapshot?.self ?? snapshot?.players.find((player) => player.id === selfId),
+    [selfId, snapshot],
   );
-
+  const players = snapshot?.players ?? [];
   const inviteUrl = useMemo(() => {
     if (!roomCode || typeof window === "undefined") return "";
     const url = new URL(window.location.href);
@@ -432,32 +392,48 @@ export function useMultiplayerRoom() {
     url.searchParams.set("room", roomCode);
     return url.toString();
   }, [roomCode]);
+  const canStart =
+    mode === "host" &&
+    status === "connected" &&
+    players.length === 6 &&
+    players.every((player) => player.isHost || player.ready);
 
   return {
     mode,
     status,
+    error,
+    snapshot,
     roomCode,
     inviteUrl,
     players,
-    messages,
-    phase,
-    phaseStartedAt,
-    started,
-    votesSubmitted,
-    voteResults,
-    solved,
-    truth,
-    error,
     self,
+    messages: snapshot?.messages ?? [],
+    phase: snapshot?.phase ?? 0,
+    phaseStartedAt: snapshot?.phaseStartedAt ?? 0,
+    phaseEndsAt: snapshot?.phaseEndsAt ?? 0,
+    started: snapshot?.started ?? false,
+    paused: snapshot?.paused ?? false,
     canStart,
     hostRoom,
     joinRoom,
-    setReady,
-    sendChat,
-    startGame,
-    advancePhase,
-    searchClue,
-    submitVote,
     leaveRoom,
+    setReady: (ready: boolean) => void runAction("ready", { ready }),
+    sendChat: (text: string) => void runAction("chat", { text: text.trim().slice(0, 280) }),
+    startGame: () => void runAction("start"),
+    advancePhase: () => void runAction("advance"),
+    confirmPhase: () => void runAction("confirm-phase"),
+    completeQuestion: () => void runAction("complete-question"),
+    revealIdentity: () => void runAction("reveal-identity"),
+    searchLocation: (location: string) => void runAction("search", { location }),
+    shareClue: (clueId: string) => void runAction("share-clue", { clueId }),
+    completeTurn: () => void runAction("complete-turn"),
+    moveTimeline: (placement: TimelinePlacement) => void runAction("move-timeline", placement),
+    submitTimeline: () => void runAction("submit-timeline"),
+    revealEvidence: () => void runAction("reveal-evidence"),
+    reserveSecret: () => void runAction("reserve-secret"),
+    submitDeduction: (answer: DeductionInput) => void runAction("submit-deduction", answer),
+    pauseRoom: () => void runAction("pause"),
+    resumeRoom: () => void runAction("resume"),
+    requestHint: () => void runAction("request-hint"),
   };
 }
