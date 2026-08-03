@@ -1,14 +1,4 @@
-export type RoleDossier = {
-  role: string;
-  roleDescription: string;
-  initial: string;
-  publicProfile: string;
-  openingScript: string;
-  secret: string;
-  objectives: string[];
-  timeline: string[];
-  secondAct: string;
-};
+import type { RoleDossier } from "../../game/types";
 
 export const roles: RoleDossier[] = [
   {

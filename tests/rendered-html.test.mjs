@@ -37,10 +37,11 @@ test("server-renders the mystery game landing page", async () => {
   assert.match(html, /创建房间/);
 });
 
-test("includes a complete private six-player server-backed case", async () => {
-  const [page, caseData, story, roomHook, roomApi, schema, packageJson, css] = await Promise.all([
+test("includes a private six-player server-backed case", async () => {
+  const [page, publicCase, privateCase, story, roomHook, roomApi, schema, packageJson, css] = await Promise.all([
     readFile(new URL("../app/page.tsx", import.meta.url), "utf8"),
-    readFile(new URL("../app/caseData.ts", import.meta.url), "utf8"),
+    readFile(new URL("../app/game/fog-v1-public.ts", import.meta.url), "utf8"),
+    readFile(new URL("../app/api/room/fog-private.ts", import.meta.url), "utf8"),
     readFile(new URL("../app/api/room/story.ts", import.meta.url), "utf8"),
     readFile(new URL("../app/useMultiplayerRoom.ts", import.meta.url), "utf8"),
     readFile(new URL("../app/api/room/route.ts", import.meta.url), "utf8"),
@@ -59,6 +60,8 @@ test("includes a complete private six-player server-backed case", async () => {
   assert.match(roomApi, /action === "join"/);
   assert.match(roomApi, /action === "search"/);
   assert.match(roomApi, /action === "vote"/);
+  assert.match(roomApi, /cluesById/);
+  assert.match(roomApi, /truth: revealRoles \? truth : undefined/);
   assert.match(roomApi, /playerResult\.results\.length === roles\.length/);
   assert.match(roomApi, /player\.id === recipientId/);
   assert.match(roomApi, /Access-Control-Allow-Origin/);
@@ -72,8 +75,10 @@ test("includes a complete private six-player server-backed case", async () => {
   assert.match(page, /查看完整角色本/);
   assert.match(page, /全员投票/);
   assert.equal((story.match(/roleDescription: "/g) ?? []).length, 6);
-  assert.equal((caseData.match(/round: [12],/g) ?? []).length, 12);
-  assert.match(caseData, /murderer: "许雾生"/);
+  assert.equal((publicCase.match(/clueId: "/g) ?? []).length, 12);
+  assert.match(privateCase, /murderer: "许雾生"/);
+  assert.doesNotMatch(page, /cluePool|from "\.\/api\/room\/fog-private"/);
+  assert.doesNotMatch(publicCase, /你就是杀死周敬潮的人|断裂的击针簧/);
   assert.match(css, /\.connection-banner/);
   assert.doesNotMatch(page, /MIST-0713/);
 });

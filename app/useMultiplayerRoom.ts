@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { ClueItem, TruthContent } from "./game/types";
 
 export type ConnectionStatus = "idle" | "connecting" | "connected" | "error";
 
@@ -19,6 +20,7 @@ export type RoomPlayer = {
   timeline?: string[];
   secondAct?: string;
   clueIds?: string[];
+  clues?: ClueItem[];
   hasVoted?: boolean;
 };
 
@@ -45,6 +47,7 @@ type RoomSnapshot = {
     votes: number;
   }>;
   solved: boolean;
+  truth?: TruthContent;
 };
 
 type RoomIdentity = {
@@ -136,6 +139,7 @@ export function useMultiplayerRoom() {
   const [votesSubmitted, setVotesSubmitted] = useState(0);
   const [voteResults, setVoteResults] = useState<RoomSnapshot["voteResults"]>([]);
   const [solved, setSolved] = useState(false);
+  const [truth, setTruth] = useState<TruthContent | null>(null);
   const [error, setError] = useState("");
   const identityRef = useRef<RoomIdentity | null>(null);
   const failedSyncsRef = useRef(0);
@@ -150,6 +154,7 @@ export function useMultiplayerRoom() {
     setVotesSubmitted(snapshot.votesSubmitted);
     setVoteResults(snapshot.voteResults);
     setSolved(snapshot.solved);
+    setTruth(snapshot.truth ?? null);
   }, []);
 
   const rememberIdentity = useCallback((identity: RoomIdentity) => {
@@ -176,6 +181,7 @@ export function useMultiplayerRoom() {
     setVotesSubmitted(0);
     setVoteResults([]);
     setSolved(false);
+    setTruth(null);
     setError("");
   }, []);
 
@@ -440,6 +446,7 @@ export function useMultiplayerRoom() {
     votesSubmitted,
     voteResults,
     solved,
+    truth,
     error,
     self,
     canStart,

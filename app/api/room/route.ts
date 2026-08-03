@@ -1,4 +1,4 @@
-import { roles } from "./story";
+import { cluesById, legacyClueRounds, roles, truth } from "./fog-private";
 
 export const runtime = "edge";
 
@@ -33,20 +33,6 @@ type MessageRow = {
 const roomLifetimeMs = 6 * 60 * 60 * 1000;
 let schemaReady: Promise<unknown> | undefined;
 let lastCleanupAt = 0;
-const clueRounds = new Map<string, 1 | 2>([
-  ["r1-corpse", 1],
-  ["r1-clock", 1],
-  ["r1-telegram", 1],
-  ["r1-contract", 1],
-  ["r1-negative", 1],
-  ["r1-hatch", 1],
-  ["r2-tea", 2],
-  ["r2-spring", 2],
-  ["r2-witness", 2],
-  ["r2-manifest", 2],
-  ["r2-photo", 2],
-  ["r2-oil", 2],
-]);
 
 function database() {
   const db = (
@@ -91,6 +77,19 @@ function cleanCode(value: unknown) {
 
 function cleanText(value: unknown, length: number) {
   return String(value ?? "").replace(/\s+/g, " ").trim().slice(0, length);
+}
+
+function parseLegacyClueIds(value: string) {
+  try {
+    const parsed = JSON.parse(value || "[]") as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (clueId): clueId is string =>
+        typeof clueId === "string" && legacyClueRounds.has(clueId),
+    );
+  } catch {
+    return [];
+  }
 }
 
 function roomCode() {
@@ -258,6 +257,7 @@ async function snapshot(db: D1Database, code: string, recipientId: string) {
       const dossier = roles[Math.max(0, Math.min(roles.length - 1, player.role_index))];
       const isSelf = player.id === recipientId;
       const hasDossier = isSelf && Boolean(room.started);
+      const clueIds = isSelf ? parseLegacyClueIds(player.clue_ids) : [];
       return {
         id: player.id,
         name: player.name,
@@ -272,7 +272,13 @@ async function snapshot(db: D1Database, code: string, recipientId: string) {
         objectives: hasDossier ? dossier.objectives : undefined,
         timeline: hasDossier ? dossier.timeline : undefined,
         secondAct: hasDossier ? dossier.secondAct : undefined,
-        clueIds: isSelf ? JSON.parse(player.clue_ids || "[]") : undefined,
+        clueIds: isSelf ? clueIds : undefined,
+        clues: isSelf
+          ? clueIds.flatMap((clueId) => {
+              const clue = cluesById.get(clueId);
+              return clue ? [clue] : [];
+            })
+          : undefined,
         hasVoted: isSelf ? Boolean(player.vote_target) : undefined,
       };
     }),
@@ -282,6 +288,7 @@ async function snapshot(db: D1Database, code: string, recipientId: string) {
       : [],
     solved:
       revealRoles && leaders.length === 1 && leaders[0]?.roleIndex === 1 && highestVotes > 0,
+    truth: revealRoles ? truth : undefined,
     messages: messageResult.results.map((message) => ({
       id: message.id,
       speaker: message.speaker,
@@ -506,7 +513,7 @@ export async function POST(request: Request) {
       await addMessage(db, code, "host", "主持人 · 乌鸦", hostReply(player.name, text));
     } else if (action === "search") {
       const clueId = cleanText(body.clueId, 40);
-      const clueRound = clueRounds.get(clueId);
+      const clueRound = legacyClueRounds.get(clueId);
       const room = await findRoom(db, code);
       if (!room || (room.phase !== 2 && room.phase !== 4)) {
         return fail(request, "当前不是搜证环节。", 409);
@@ -514,8 +521,8 @@ export async function POST(request: Request) {
       if (!clueRound || clueRound !== (room.phase === 2 ? 1 : 2)) {
         return fail(request, "这条线索不属于当前搜证轮次。", 409);
       }
-      const clueIds = JSON.parse(player.clue_ids || "[]") as string[];
-      const roundCount = clueIds.filter((id) => clueRounds.get(id) === clueRound).length;
+      const clueIds = parseLegacyClueIds(player.clue_ids);
+      const roundCount = clueIds.filter((id) => legacyClueRounds.get(id) === clueRound).length;
       if (!clueIds.includes(clueId) && roundCount >= 2) {
         return fail(request, "本轮两次搜证机会已经用完。", 409);
       }

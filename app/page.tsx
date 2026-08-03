@@ -24,7 +24,7 @@ import {
   X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { caseInfo, cluePool, phaseDurations, phases, truth } from "./caseData";
+import { caseInfo, clueLocations, phaseDurations, phases } from "./caseData";
 import { useMultiplayerRoom } from "./useMultiplayerRoom";
 
 function Brand() {
@@ -71,9 +71,9 @@ export default function Home() {
   const phase = room.phase;
   const messages = room.messages;
   const revealedClueIds = room.self?.clueIds ?? [];
-  const revealedClues = cluePool.filter((clue) => revealedClueIds.includes(clue.id));
+  const revealedClues = useMemo(() => room.self?.clues ?? [], [room.self?.clues]);
   const activeClueItem =
-    cluePool.find((clue) => clue.id === activeClue && revealedClueIds.includes(clue.id)) ??
+    revealedClues.find((clue) => clue.id === activeClue) ??
     revealedClues[0];
   const currentSearchRound = phase === 2 ? 1 : phase === 4 ? 2 : null;
   const searchesUsed = currentSearchRound
@@ -570,13 +570,13 @@ export default function Home() {
               <div ref={messageEnd} />
             </div>
 
-            {phase === 7 && (
+            {phase === 7 && room.truth && (
               <section className="truth-board">
                 <span className="eyebrow">CASE CLOSED · 完整复盘</span>
                 <div className={room.solved ? "verdict solved" : "verdict missed"}>
                   <strong>{room.solved ? "指认成功" : "真凶逃过了最高票"}</strong>
                   <span>
-                    真凶：{truth.murderer} · {truth.summary}
+                    真凶：{room.truth.murderer} · {room.truth.summary}
                   </span>
                 </div>
                 <div className="vote-results">
@@ -589,12 +589,12 @@ export default function Home() {
                 </div>
                 <h3>案件还原</h3>
                 <ol>
-                  {truth.reconstruction.map((paragraph) => (
+                  {room.truth.reconstruction.map((paragraph) => (
                     <li key={paragraph}>{paragraph}</li>
                   ))}
                 </ol>
                 <div className="proof-grid">
-                  {truth.proof.map((proof) => (
+                  {room.truth.proof.map((proof) => (
                     <p key={proof}>{proof}</p>
                   ))}
                 </div>
@@ -609,15 +609,15 @@ export default function Home() {
                     <strong>{searchesUsed}/2 次</strong>
                   </div>
                   <div className="location-picks">
-                    {cluePool
+                    {clueLocations
                       .filter((clue) => clue.round === currentSearchRound)
                       .map((clue) => {
-                        const picked = revealedClueIds.includes(clue.id);
+                        const picked = revealedClueIds.includes(clue.clueId);
                         return (
                     <button
-                      key={clue.id}
+                      key={clue.clueId}
                       className={picked ? "picked" : ""}
-                      onClick={() => room.searchClue(clue.id)}
+                      onClick={() => room.searchClue(clue.clueId)}
                       disabled={!picked && searchesUsed >= 2}
                     >
                       <Search size={15} />

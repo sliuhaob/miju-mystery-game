@@ -1,0 +1,140 @@
+import type { PhaseItem, PublicClueLocation, ScriptItem } from "./types";
+
+export const caseInfo: ScriptItem = {
+  id: "fog-v2",
+  title: "雾港来信",
+  subtitle: "民国 · 本格推理 · 固定六人",
+  players: 6,
+  duration: "2小时",
+  difficulty: "进阶",
+  type: "硬核还原",
+  blurb:
+    "一封来自十年前死者的信，将六名旧识带回雾港。反锁仓库、错误钟声与沉船旧案，只有在所有人公开自己的秘密后才能闭合。",
+  tone: "fog",
+};
+
+export const phases: PhaseItem[] = [
+  {
+    id: "intro",
+    label: "入局",
+    title: "海雾封港",
+    text: "确认身份与陈述规则。隐瞒是角色的权利，编造不是。",
+    action: "确认身份",
+    durationSec: 300,
+    minDurationSec: 300,
+  },
+  {
+    id: "read-act-one",
+    label: "第一幕",
+    title: "来自死者的信",
+    text: "阅读成长背景、人物关系、第一幕、秘密与当夜时间线。",
+    action: "标记读完",
+    durationSec: 780,
+    minDurationSec: 480,
+  },
+  {
+    id: "opening-round",
+    label: "陈述",
+    title: "六名赴约者",
+    text: "按座位依次说明公开身份、赴约原因和最想质问的人。",
+    action: "完成开场陈述",
+    durationSec: 600,
+  },
+  {
+    id: "search-one",
+    label: "一搜",
+    title: "仓库留下的第一层痕迹",
+    text: "调查尸体、建筑、时钟与十年前的旧档。每人拥有两点搜证行动。",
+    action: "完成第一轮搜证",
+    durationSec: 660,
+  },
+  {
+    id: "discussion-one",
+    label: "一讨",
+    title: "哪个 22:40",
+    text: "围绕死者最后露面、仓库内锁和不同计时来源展开质询。",
+    action: "完成第一轮讨论",
+    durationSec: 840,
+  },
+  {
+    id: "blackout",
+    label: "幕间",
+    title: "全港断电",
+    text: "错误钟声响起，第二幕记忆与毒物初检同时解锁。",
+    action: "阅读第二幕",
+    durationSec: 420,
+  },
+  {
+    id: "search-two",
+    label: "二搜",
+    title: "潮水退去",
+    text: "暗渠、枪械、长曝光照片与被掩埋的旧案证据开始出现。",
+    action: "完成第二轮搜证",
+    durationSec: 660,
+  },
+  {
+    id: "timeline",
+    label: "还原",
+    title: "两条时间线",
+    text: "共同放置标准时间与钟楼时间中的六个关键事件。",
+    action: "提交时间线",
+    durationSec: 900,
+  },
+  {
+    id: "secret-statements",
+    label: "秘密",
+    title: "最后隐瞒",
+    text: "每名玩家公开角色私证，或明确选择保留并接受一次追问。",
+    action: "完成秘密陈述",
+    durationSec: 540,
+  },
+  {
+    id: "final-debate",
+    label: "终辩",
+    title: "最后十分钟",
+    text: "按座位完成最终陈述，再进行自由反驳。",
+    action: "结束最终辩论",
+    durationSec: 600,
+  },
+  {
+    id: "deduction",
+    label: "指认",
+    title: "封存答案",
+    text: "分别提交凶手、凶器、密室出口、案发时间和匿名信作者。",
+    action: "提交且不可更改",
+    durationSec: 300,
+  },
+  {
+    id: "review",
+    label: "复盘",
+    title: "海雾散去之后",
+    text: "公开票型、时间诡计、沉船旧案与六名角色的个人结局。",
+    action: "结束本局",
+    durationSec: 600,
+  },
+];
+
+export const clueLocations: PublicClueLocation[] = [
+  { clueId: "r1-corpse", round: 1, location: "七号仓库" },
+  { clueId: "r1-hatch", round: 1, location: "七号仓库" },
+  { clueId: "r1-clock", round: 1, location: "旧钟楼" },
+  { clueId: "r1-key", round: 1, location: "旧钟楼" },
+  { clueId: "r1-telegram", round: 1, location: "电报房" },
+  { clueId: "r1-contract", round: 1, location: "署长办公室" },
+  { clueId: "r1-negative", round: 1, location: "唐氏照相馆" },
+  { clueId: "r1-letter", round: 1, location: "匿名信件" },
+  { clueId: "r1-confession", round: 1, location: "署长办公室" },
+  { clueId: "r2-tea", round: 2, location: "七号仓库" },
+  { clueId: "r2-spring", round: 2, location: "旧钟楼" },
+  { clueId: "r2-witness", round: 2, location: "北栈桥" },
+  { clueId: "r2-manifest", round: 2, location: "署长办公室" },
+  { clueId: "r2-photo", round: 2, location: "唐氏照相馆" },
+  { clueId: "r2-oil", round: 2, location: "潮汐暗渠" },
+  { clueId: "r2-tide", round: 2, location: "潮位计" },
+  { clueId: "r2-seal", round: 2, location: "警署旧档" },
+  { clueId: "r2-autopsy", round: 2, location: "诊所旧档" },
+];
+
+export const phaseDurations = phases.map((phase) => phase.durationSec);
+
+export const totalDurationSec = phaseDurations.reduce((total, duration) => total + duration, 0);
