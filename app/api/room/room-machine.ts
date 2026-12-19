@@ -8,7 +8,7 @@ import {
   searchRoundsByPhase,
   turnPhases,
 } from "../../game/phase-rules";
-import { cluePool, hostScripts, phaseHints, privateEvidence } from "./fog-private";
+import { mystery } from "./mysteries";
 import { addMessage, bumpRoom, findRoom, listPlayers, type RoomRow } from "./room-repository";
 
 type CountRow = { count: number };
@@ -145,10 +145,10 @@ export async function phaseGate(db: D1Database, room: RoomRow, now = Date.now())
   return { allowed: true, reason: "当前阶段可以推进。", progress: 1, target: 1 };
 }
 
-async function publishReservedEvidenceFallbacks(db: D1Database, code: string) {
+async function publishReservedEvidenceFallbacks(db: D1Database, { code, case_version }: RoomRow) {
   const players = await listPlayers(db, code);
   for (const player of players.filter((item) => item.reserved_secret)) {
-    const dossier = (await import("./story")).roles[player.role_index];
+    const dossier = mystery(case_version).roles[player.role_index];
     if (dossier) {
       await addMessage(db, code, "host", "主持人 · 乌鸦", `${player.name}选择保留私证。${dossier.forcedDisclosure}`, null, "story-event");
     }
@@ -156,22 +156,26 @@ async function publishReservedEvidenceFallbacks(db: D1Database, code: string) {
 }
 
 export async function enterPhase(db: D1Database, room: RoomRow, nextPhase: number, now = Date.now()) {
+  const { hostScripts } = mystery(room.case_version);
   if (nextPhase < 0 || nextPhase >= phases.length) throw new Error("目标阶段不存在。");
-  if (room.phase === 8 && nextPhase === 9) await publishReservedEvidenceFallbacks(db, room.code);
+
 
   const turnEnds = turnPhases.has(nextPhase) ? now + TURN_DURATION_SEC * 1000 : 0;
-  await db
+  const changed = await db
     .prepare(
       `UPDATE rooms SET phase = ?, phase_started_at = ?, phase_ends_at = ?,
        paused_at = NULL, hint_level = 0, turn_index = 0, turn_ends_at = ?,
-       revision = revision + 1, updated_at = ? WHERE code = ?`,
+       revision = revision + 1, updated_at = ? WHERE code = ? AND phase = ? AND paused_at IS NULL`,
     )
-    .bind(nextPhase, now, phaseEndsAt(nextPhase, now), turnEnds, now, room.code)
+    .bind(nextPhase, now, phaseEndsAt(nextPhase, now), turnEnds, now, room.code, room.phase)
     .run();
+  if (!changed.meta.changes) return;
+  if (room.phase === 8 && nextPhase === 9) await publishReservedEvidenceFallbacks(db, room);
   await addMessage(db, room.code, "host", "主持人 · 乌鸦", hostScripts[nextPhase], null, "story-event", {
     phase: nextPhase,
   });
 
+  if (room.case_version === "snow-v1") return;
   if (nextPhase === 5) {
     await addMessage(db, room.code, "host", "主持人 · 乌鸦", "【剧情事件·全港断电】钟楼配重在黑暗中发出一次错误报时：钟楼比标准时间慢二十分钟。", null, "story-event");
   } else if (nextPhase === 6) {
@@ -211,6 +215,7 @@ export async function maybeTick(db: D1Database, code: string) {
     if (!room) return null;
   }
 
+  const { phaseHints } = mystery(room.case_version);
   const duration = Math.max(1, room.phase_ends_at - room.phase_started_at);
   const ratio = (now - room.phase_started_at) / duration;
   const desiredHint = ratio >= 0.88 ? 3 : ratio >= 0.7 ? 2 : ratio >= 0.45 ? 1 : 0;
@@ -230,7 +235,8 @@ export async function maybeTick(db: D1Database, code: string) {
   return room;
 }
 
-export async function seedV2Game(db: D1Database, code: string) {
+export async function seedV2Game(db: D1Database, {code, case_version}: RoomRow) {
+  const { cluePool, hostScripts, privateEvidence } = mystery(case_version);
   const players = await listPlayers(db, code);
   if (players.length !== PLAYER_COUNT) throw new Error("固定六人到齐后才能开场。");
 
@@ -328,17 +334,11 @@ export async function resumeRoom(db: D1Database, room: RoomRow) {
     .run();
 }
 
-function outcomeForScore(score: number) {
-  if (score >= 85) return { outcome: "fog-cleared", outcomeTitle: "雾散", summary: "今夜命案与十年前旧案形成完整证据闭环。" };
-  if (score >= 65) return { outcome: "late-verdict", outcomeTitle: "迟到的判决", summary: "你们找到凶手，但仍有一部分旧案责任被历史掩盖。" };
-  if (score >= 40) return { outcome: "killer-only", outcomeTitle: "只有凶手，没有真相", summary: "枪手被指认，白鹭号的完整责任链却未能复原。" };
-  return { outcome: "second-letter", outcomeTitle: "第二封来信", summary: "关键证据再次沉入档案，雾港仍在等待下一次重查。" };
-}
-
 function majority(values: string[]) {
   const counts = new Map<string, number>();
   for (const value of values) counts.set(value, (counts.get(value) ?? 0) + 1);
-  return [...counts.entries()].sort((left, right) => right[1] - left[1] || left[0].localeCompare(right[0]))[0]?.[0] ?? "";
+  const leaders = [...counts.entries()].sort((a, b) => b[1] - a[1]);
+  return leaders[0]?.[1] > leaders[1]?.[1] || leaders.length === 1 ? leaders[0][0] : "";
 }
 
 export async function calculateResult(db: D1Database, code: string) {
@@ -366,35 +366,28 @@ export async function calculateResult(db: D1Database, code: string) {
   ).results;
   if (deductions.length < PLAYER_COUNT) throw new Error("必须等待六人全部封存答案。");
 
-  let score = 0;
-  if (majority(deductions.map((item) => String(item.suspect_role))) === "1") score += 35;
-  if (majority(deductions.map((item) => item.weapon)) === "改装信号枪") score += 10;
-  if (majority(deductions.map((item) => item.escape_method)) === "潮汐暗渠") score += 10;
-  if (majority(deductions.map((item) => item.death_time)) === "标准时间 22:40") score += 20;
-  if (majority(deductions.map((item) => String(item.author_role))) === "1") score += 5;
+  const room = await findRoom(db, code);
+  if (!room) throw new Error("找不到当前房间。");
+  const { correct, bonus, roles, outcomes, hostScripts } = mystery(room.case_version);
+  const votes = [
+    majority(deductions.map(d => roles[d.suspect_role].role)),
+    majority(deductions.map(d => d.weapon)),
+    majority(deductions.map(d => d.escape_method)),
+    majority(deductions.map(d => d.death_time)),
+    majority(deductions.map(d => roles[d.author_role].role)),
+  ];
+  let score = votes.reduce((sum, value, index) => sum + (value === correct[index] ? [35,10,10,20,5][index] : 0), 0);
+  const shared = await db.prepare(
+    `SELECT clue_id AS id FROM room_clues WHERE room_code = ? AND shared_at IS NOT NULL
+     UNION SELECT evidence_id AS id FROM player_evidence WHERE room_code = ? AND revealed_at IS NOT NULL`
+  ).bind(code, code).all<{id:string}>();
+  const known = new Set(shared.results.map(row => row.id));
+  for (const ids of bonus) if (ids.some(key => known.has(key))) score += 10;
 
-  const oldCase = await db
-    .prepare(
-      `SELECT
-       MAX(CASE WHEN clue_id = 'r2-seal' AND shared_at IS NOT NULL THEN 1 ELSE 0 END) AS seal_shared,
-       MAX(CASE WHEN clue_id = 'r2-autopsy' AND shared_at IS NOT NULL THEN 1 ELSE 0 END) AS autopsy_shared
-       FROM room_clues WHERE room_code = ?`,
-    )
-    .bind(code)
-    .first<{ seal_shared: number; autopsy_shared: number }>();
-  const evidence = await db
-    .prepare(
-      `SELECT
-       MAX(CASE WHEN evidence_id = 'p05-police-notes' AND revealed_at IS NOT NULL THEN 1 ELSE 0 END) AS police,
-       MAX(CASE WHEN evidence_id = 'p01-lu-notes' AND revealed_at IS NOT NULL THEN 1 ELSE 0 END) AS reporter
-       FROM player_evidence WHERE room_code = ?`,
-    )
-    .bind(code)
-    .first<{ police: number; reporter: number }>();
-  if (oldCase?.seal_shared || evidence?.police) score += 10;
-  if (oldCase?.autopsy_shared || evidence?.reporter) score += 10;
-
-  const result = outcomeForScore(score);
+  const tier = votes[0] !== correct[0] ? 3 : score >= 85 ? 0 : score >= 65 ? 1 : 2;
+  const outcome = Object.keys(outcomes)[tier];
+  const [outcomeTitle, summary] = outcomes[outcome];
+  const result = { outcome, outcomeTitle, summary };
   const now = Date.now();
   await db
     .prepare(

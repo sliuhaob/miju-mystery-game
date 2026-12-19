@@ -1,14 +1,6 @@
 import { phases as legacyPhases } from "../../game/fog-v1-public";
 import { CASE_VERSION, PLAYER_COUNT, phaseSubmissionKinds, searchRoundsByPhase } from "../../game/phase-rules";
-import {
-  cluesById,
-  deductionOptions,
-  legacyClueRounds,
-  phaseHints,
-  privateEvidence,
-  roles,
-  timelineEvents,
-} from "./fog-private";
+import { legacyClueRounds } from "./fog-private";
 import {
   advanceIfAllowed,
   calculateResult,
@@ -33,6 +25,9 @@ import {
   type RoomRow,
 } from "./room-repository";
 import { roomSnapshot } from "./room-snapshot";
+import { caseId } from "../../game/library";
+import { investigate } from "./solo-engine";
+import { mystery } from "./mysteries";
 
 export const runtime = "edge";
 
@@ -94,12 +89,16 @@ function sessionToken() {
   return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
-function hostReply(name: string, message: string, phase: number) {
+function hostReply(name: string, message: string, phase: number, version: string) {
+  const { phaseHints } = mystery(version);
   if (/规则|能不能|可以说|撒谎|隐瞒/.test(message)) {
     return `${name}，可以隐瞒角色本中的秘密，也可以拒绝回答；不能编造角色本中不存在的人物、行动或证据。`;
   }
   if (/身份|公开/.test(message)) {
     return `${name}，开局后可以主动公开身份。公开操作不可撤回，但你的秘密、角色本和未公开私证仍只对本人可见。`;
+  }
+  if (version === "snow-v1") {
+    return name + "，" + phaseHints[phase]?.[/提示|卡住/.test(message) ? 1 : 0];
   }
   if (/时间|钟|22[:：]?40|不在场/.test(message)) {
     return `${name}，先标记每条记录使用的是钟楼机械钟还是标准电报时间；不要默认两个 22:40 是同一时刻。`;
@@ -119,7 +118,7 @@ function hostReply(name: string, message: string, phase: number) {
 async function createRoom(request: Request, db: D1Database, body: Record<string, unknown>) {
   const name = cleanName(body.name);
   if (!name) return fail(request, "先给自己取一个昵称。");
-  const caseVersion = cleanText(body.clientVersion, 20) === CASE_VERSION ? CASE_VERSION : "fog-v1";
+  const caseVersion = cleanText(body.clientVersion, 20) === CASE_VERSION ? caseId(body.caseId) : "fog-v1";
 
   let code = "";
   for (let attempt = 0; attempt < 12; attempt += 1) {
@@ -169,7 +168,8 @@ async function joinRoom(request: Request, db: D1Database, body: Record<string, u
     return fail(request, "没有找到这个房间，请让房主重新分享最新链接。", 404);
   }
   if (room.started) return fail(request, "本局已经开场；请使用原设备或原会话链接恢复座位。", 409);
-  if (room.case_version === CASE_VERSION && cleanText(body.clientVersion, 20) !== CASE_VERSION) {
+  if (room.case_version !== "fog-v1" && (cleanText(body.clientVersion, 20) !== CASE_VERSION ||
+      (room.case_version === "snow-v1" && body.supportsSnow !== true))) {
     return fail(request, "你的页面版本较旧，请刷新后重新加入。", 426);
   }
   const players = await listPlayers(db, code);
@@ -182,18 +182,19 @@ async function joinRoom(request: Request, db: D1Database, body: Record<string, u
   const now = Date.now();
   const playerId = crypto.randomUUID();
   const playerToken = sessionToken();
-  await db.batch([
+  const joined = await db.batch([
     db
       .prepare(
         `INSERT INTO players
          (id, room_code, token, name, ready, is_host, role_index, last_seen_at)
-         VALUES (?, ?, ?, ?, 0, 0, ?, ?)`,
+         SELECT ?, ?, ?, ?, 0, 0, ?, ? WHERE EXISTS (SELECT 1 FROM rooms WHERE code = ? AND started = 0) AND (SELECT COUNT(*) FROM players WHERE room_code = ?) < 6`,
       )
-      .bind(playerId, code, playerToken, name, seatIndex ?? players.length, now),
+      .bind(playerId, code, playerToken, name, seatIndex ?? players.length, now, code, code),
     db
       .prepare("UPDATE rooms SET revision = revision + 1, updated_at = ?, expires_at = ? WHERE code = ?")
       .bind(now, now + roomLifetimeMs, code),
   ]);
+  if (!joined[0].meta.changes) return fail(request, "房间已经坐满或已开场。", 409);
   return json(request, {
     ok: true,
     identity: { mode: "guest", roomCode: code, playerId, token: playerToken, name },
@@ -207,9 +208,8 @@ async function claimRequest(
   player: PlayerRow,
   action: string,
   requestId: string,
-  body: Record<string, unknown>,
 ) {
-  if (room.case_version !== CASE_VERSION) return true;
+  if (room.case_version === "fog-v1") return true;
   if (!requestId) throw new Error("写操作缺少 requestId，请刷新页面后重试。");
   const result = await db
     .prepare(
@@ -217,7 +217,7 @@ async function claimRequest(
        (id, room_code, player_id, event_type, payload_json, created_at)
        VALUES (?, ?, ?, ?, ?, ?)`,
     )
-    .bind(requestId, room.code, player.id, action, JSON.stringify(body).slice(0, 1200), Date.now())
+    .bind(requestId, room.code, player.id, action, JSON.stringify({ action }), Date.now())
     .run();
   return Number(result.meta.changes ?? 0) > 0;
 }
@@ -299,6 +299,8 @@ async function v2Action(
   room: RoomRow,
   player: PlayerRow,
 ) {
+  const { roles, cluesById, timelineEvents, timelineSlots, secondarySlots, privateEvidence, deductionOptions, phaseHints } = mystery(room.case_version);
+  if (!room.started) return fail(request, "请等待房主开场。", 409);
   if (action === "confirm-phase" || action === "complete-question") {
     const kind = action === "complete-question" ? "questioned" : phaseSubmissionKinds[room.phase];
     if (action === "complete-question" && room.phase !== 4) return fail(request, "当前不是质询环节。", 409);
@@ -386,24 +388,31 @@ async function v2Action(
     if (!timelineEvents.some((event) => event.id === eventId)) return fail(request, "时间线事件不存在。", 409);
     const standardSlot = cleanText(body.standardSlot, 10);
     const clockSlot = cleanText(body.clockSlot, 10);
-    await db
+    if ((standardSlot && !timelineSlots.includes(standardSlot)) || (clockSlot && !secondarySlots.includes(clockSlot))) {
+      return fail(request, "时间记录不属于本剧本。", 409);
+    }
+    const change = await db
       .prepare(
         `INSERT INTO timeline_placements
          (room_code, event_id, standard_slot, clock_slot, updated_by, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?)
+         SELECT ?, ?, ?, ?, ?, ?
+         WHERE NOT EXISTS (SELECT 1 FROM phase_submissions WHERE room_code = ? AND phase = 7 AND kind = 'timeline')
          ON CONFLICT(room_code, event_id) DO UPDATE SET
-         standard_slot = excluded.standard_slot, clock_slot = excluded.clock_slot,
+         standard_slot = CASE WHEN ? THEN excluded.standard_slot ELSE standard_slot END,
+         clock_slot = CASE WHEN ? THEN excluded.clock_slot ELSE clock_slot END,
          updated_by = excluded.updated_by, updated_at = excluded.updated_at`,
       )
-      .bind(room.code, eventId, standardSlot, clockSlot, player.id, Date.now())
+      .bind(room.code, eventId, standardSlot, clockSlot, player.id, Date.now(), room.code,
+        Number(body.standardSlot !== undefined), Number(body.clockSlot !== undefined))
       .run();
+    if (!change.meta.changes) return fail(request, "共享记录已提交。", 409);
   } else if (action === "submit-timeline") {
     if (room.phase !== 7) return fail(request, "当前不是时间线协作阶段。", 409);
     const count = await db
       .prepare("SELECT COUNT(*) AS count FROM timeline_placements WHERE room_code = ? AND standard_slot != '' AND clock_slot != ''")
       .bind(room.code)
       .first<{ count: number }>();
-    if (Number(count?.count ?? 0) < timelineEvents.length) return fail(request, "请先为六个事件填写两种时间。", 409);
+    if (Number(count?.count ?? 0) < timelineEvents.length) return fail(request, "请先为六个事件填写两栏记录。", 409);
     await db
       .prepare(
         `INSERT OR IGNORE INTO phase_submissions
@@ -439,7 +448,7 @@ async function v2Action(
     const letterAuthorPlayerId = cleanText(body.letterAuthorPlayerId, 80);
     const players = await listPlayers(db, room.code);
     if (!players.some((item) => item.id === suspectPlayerId) || !players.some((item) => item.id === letterAuthorPlayerId)) {
-      return fail(request, "凶手与匿名信作者必须选择房间内玩家。", 409);
+      return fail(request, "请从本局玩家中选择凶手和寄件人。", 409);
     }
     if (!deductionOptions.weapons.includes(weapon) || !deductionOptions.escapes.includes(escapeMethod) || !deductionOptions.deathTimes.includes(deathTime)) {
       return fail(request, "答案选项无效，请刷新页面后重新选择。", 409);
@@ -519,11 +528,20 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   try {
+    const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+    const action = cleanText(body.action, 30);
+    if (action === "solo") {
+      const id = caseId(body.caseId);
+      if (id !== body.caseId || !Array.isArray(body.inputs)) return fail(request, "无效的剧本或进度。");
+      try {
+        return json(request, { ok: true, solo: investigate(mystery(id), id, body.inputs) });
+      } catch (error) {
+        return fail(request, error instanceof Error ? error.message : "请核对进度。", 409);
+      }
+    }
     const db = database();
     await ensureSchema(db);
     await cleanupExpiredRooms(db);
-    const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
-    const action = cleanText(body.action, 30);
     if (action === "create") return createRoom(request, db, body);
     if (action === "join") return joinRoom(request, db, body);
 
@@ -561,7 +579,7 @@ export async function POST(request: Request) {
       const text = cleanText(body.text, 280);
       if (!text) return fail(request, "消息不能为空。");
       await addMessage(db, code, "player", player.name, text, player.id, "chat");
-      await addMessage(db, code, "host", "主持人 · 乌鸦", hostReply(player.name, text, room.phase), null, "host");
+      if (/乌鸦|规则|提示|卡住|怎么|能不能|可以说/.test(text)) await addMessage(db, code, "host", "主持人 · 乌鸦", hostReply(player.name, text, room.phase, room.case_version), null, "host");
       await bumpRoom(db, code);
       return json(request, { ok: true, snapshot: await roomSnapshot(db, code, player.id) });
     }
@@ -576,24 +594,26 @@ export async function POST(request: Request) {
         return fail(request, "六人到齐并全部准备后才能开场。", 409);
       }
       const requestId = cleanText(body.requestId, 80);
-      if (!(await claimRequest(db, room, player, action, requestId, body))) {
+      if (!(await claimRequest(db, room, player, action, requestId))) {
         return json(request, { ok: true, snapshot: await roomSnapshot(db, code, player.id) });
       }
-      if (room.case_version === CASE_VERSION) await seedV2Game(db, code);
+      if (room.case_version !== "fog-v1") await seedV2Game(db, room);
       else await startLegacyGame(db, room);
       return json(request, { ok: true, snapshot: await roomSnapshot(db, code, player.id) });
     }
 
     const requestId = cleanText(body.requestId, 80);
     try {
-      if (!(await claimRequest(db, room, player, action, requestId, body))) {
+      if (!(await claimRequest(db, room, player, action, requestId))) {
         return json(request, { ok: true, snapshot: await roomSnapshot(db, code, player.id) });
       }
     } catch (error) {
       return fail(request, error instanceof Error ? error.message : "请求无法验证。", 400);
     }
-    if (room.case_version !== CASE_VERSION) return legacyAction(request, db, body, action, room, player);
-    return v2Action(request, db, body, action, room, player);
+    if (room.case_version === "fog-v1") return legacyAction(request, db, body, action, room, player);
+    const response = await v2Action(request, db, body, action, room, player);
+    if (!response.ok) await db.prepare("DELETE FROM room_events WHERE id = ? AND room_code = ? AND player_id = ?").bind(requestId, code, player.id).run();
+    return response;
   } catch (error) {
     return fail(request, error instanceof Error ? error.message : "房间服务器暂时不可用。", 500);
   }

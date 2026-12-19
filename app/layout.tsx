@@ -11,22 +11,22 @@ export async function generateMetadata(): Promise<Metadata> {
       ? `${protocol}://${host}`
       : "https://miju-mystery-0727.red-dill-8310.chatgpt.site",
   );
-  const image = new URL("/og.png", metadataBase).toString();
+  const image = new URL("/harbor.webp", metadataBase).toString();
   return {
-    title: "雾港来信｜固定六人完整在线剧本杀",
+    title: "谜局｜雾港来信与雪夜终幕 · 单人推理和六人剧本杀",
     description:
-      "六份完整角色本、十八张线索、双时间轴与五项封存答案。自动主持人乌鸦带六名玩家走完两小时《雾港来信》。",
+      "在《雾港来信》里扮演记者，或走进《雪夜终幕》成为录音师。独自调查，或邀请五位朋友一起在线推理。",
     metadataBase,
     openGraph: {
-      title: "雾港来信｜一桩密室案，两只相差二十分钟的钟",
-      description: "固定六人、真正两小时、实时多人房间。创建房间并邀请朋友在线推理。",
+      title: "谜局｜雾港来信与雪夜终幕 · 单人推理和六人剧本杀",
+      description: "在《雾港来信》里扮演记者，或走进《雪夜终幕》成为录音师。独自调查，或邀请五位朋友一起在线推理。",
       images: [image],
       locale: "zh_CN",
       type: "website",
     },
     twitter: {
       card: "summary_large_image",
-      title: "雾港来信｜固定六人完整剧本",
+      title: "谜局｜雾港来信与雪夜终幕 · 单人推理和六人剧本杀",
       description: "六份角色本、十八张线索、十二阶段与完整复盘。",
       images: [image],
     },

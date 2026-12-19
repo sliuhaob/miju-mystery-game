@@ -1,7 +1,8 @@
 import { Pause, Play, Timer } from "lucide-react";
-import { phases } from "../../game/fog-public";
+import type { PhaseItem } from "../../game/types";
 
 export function PhaseRail({
+  phases,
   phase,
   remaining,
   paused,
@@ -9,6 +10,7 @@ export function PhaseRail({
   onPause,
   onResume,
 }: {
+  phases: PhaseItem[];
   phase: number;
   remaining: string;
   paused: boolean;

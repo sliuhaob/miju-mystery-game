@@ -64,7 +64,7 @@ export function RoleBook({
         </div>
         <div className={`role-book-section second-act ${phase >= 5 ? "unlocked" : ""}`}>
           <h3>第二幕补充</h3>
-          <p>{phase >= 5 ? player.secondAct : "全港断电事件发生后解锁。"}</p>
+          <p>{phase >= 5 ? player.secondAct : "幕间事件发生后解锁。"}</p>
         </div>
       </section>
     </div>

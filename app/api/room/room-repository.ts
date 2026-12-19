@@ -267,7 +267,7 @@ export async function listPlayers(db: D1Database, code: string) {
       .prepare(
         `SELECT id, room_code, token, name, ready, is_host, role_index, clue_ids,
          vote_target, identity_revealed, last_confirmed_phase, reserved_secret, last_seen_at
-         FROM players WHERE room_code = ? ORDER BY role_index ASC`,
+         FROM players WHERE room_code = ? ORDER BY rowid ASC`,
       )
       .bind(code)
       .all<PlayerRow>()

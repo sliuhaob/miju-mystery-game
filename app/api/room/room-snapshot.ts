@@ -2,15 +2,11 @@ import { phases } from "../../game/fog-public";
 import { PLAYER_COUNT } from "../../game/phase-rules";
 import {
   cluesById,
-  deductionOptions,
   legacyClueRounds,
-  phaseHints,
-  privateEvidence,
   roles,
-  timelineEvents,
-  timelineSlots,
   truth,
 } from "./fog-private";
+import { mystery } from "./mysteries";
 import { phaseGate } from "./room-machine";
 import { findRoom, listPlayers, type MessageRow, type PlayerRow } from "./room-repository";
 
@@ -47,8 +43,8 @@ async function messages(db: D1Database, code: string) {
   }));
 }
 
-function publicPlayer(player: PlayerRow, recipientId: string, review = false, started = true) {
-  const dossier = roles[Math.max(0, Math.min(roles.length - 1, player.role_index))];
+function publicPlayer(player: PlayerRow, recipientId: string, review = false, started = true, dossiers = roles, phase = 11) {
+  const dossier = dossiers[Math.max(0, Math.min(dossiers.length - 1, player.role_index))];
   const isSelf = player.id === recipientId;
   const dossierVisible = isSelf && started;
   const roleVisible = dossierVisible || Boolean(player.identity_revealed) || review;
@@ -73,8 +69,8 @@ function publicPlayer(player: PlayerRow, recipientId: string, review = false, st
           secret: dossier.secret,
           objectives: dossier.objectives,
           timeline: dossier.timeline,
-          secondAct: dossier.secondAct,
-          forcedDisclosure: dossier.forcedDisclosure,
+          secondAct: phase >= 5 ? dossier.secondAct : undefined,
+          forcedDisclosure: phase >= 8 ? dossier.forcedDisclosure : undefined,
         }
       : {}),
   };
@@ -128,7 +124,9 @@ async function v1Snapshot(db: D1Database, code: string, recipientId: string) {
 export async function roomSnapshot(db: D1Database, code: string, recipientId: string) {
   const room = await findRoom(db, code);
   if (!room) return null;
-  if (room.case_version !== "fog-v2") return v1Snapshot(db, code, recipientId);
+  if (room.case_version === "fog-v1") return v1Snapshot(db, code, recipientId);
+  const { roles, cluesById, deductionOptions, phaseHints, privateEvidence, timelineEvents, timelineSlots,
+    secondarySlots, timelineAnswer, truth, taskClues:roleTaskClues, outcomes:outcomeTitles, correct, reasons } = mystery(room.case_version);
 
   const players = await listPlayers(db, code);
   const self = players.find((player) => player.id === recipientId);
@@ -245,24 +243,11 @@ export async function roomSnapshot(db: D1Database, code: string, recipientId: st
         .filter((item) => item.votes > 0)
         .sort((left, right) => right.votes - left.votes)
     : [];
-  const outcomeTitles: Record<string, [string, string]> = {
-    "fog-cleared": ["雾散", "今夜命案与十年前旧案形成完整证据闭环。"],
-    "late-verdict": ["迟到的判决", "你们找到凶手，但仍有一部分旧案责任被历史掩盖。"],
-    "killer-only": ["只有凶手，没有真相", "枪手被指认，白鹭号的完整责任链却未能复原。"],
-    "second-letter": ["第二封来信", "关键证据再次沉入档案，雾港仍在等待下一次重查。"],
-  };
   const outcome = room.outcome ? outcomeTitles[room.outcome] : undefined;
-  const roleTaskClues = [
-    ["r2-autopsy", "r1-letter"],
-    ["r2-manifest", "r1-letter"],
-    ["r2-tide", "r2-manifest"],
-    ["r2-tea", "r2-spring"],
-    ["r2-seal", "r1-hatch"],
-    ["r2-photo", "r2-manifest"],
-  ];
+
 
   return {
-    buildVersion: "fog-v2.0",
+    buildVersion: room.case_version,
     caseVersion: room.case_version,
     roomCode: room.code,
     phase: room.phase,
@@ -278,12 +263,12 @@ export async function roomSnapshot(db: D1Database, code: string, recipientId: st
     revision: room.revision,
     started: Boolean(room.started),
     gate,
-    players: players.map((player) => publicPlayer(player, recipientId, review, Boolean(room.started))),
+    players: players.map((player) => publicPlayer(player, recipientId, review, Boolean(room.started), roles, room.phase)),
     self: {
-      ...publicPlayer(self, recipientId, review, Boolean(room.started)),
+      ...publicPlayer(self, recipientId, review, Boolean(room.started), roles, room.phase),
       clueIds: discoveredForSelf.map((row) => row.clue_id),
       clues: clueView.filter((clue) => clue.discoveredBy === recipientId),
-      privateEvidence: selfEvidence ? { ...selfEvidence, revealed: Boolean(selfEvidenceRow?.revealed_at) } : undefined,
+      privateEvidence: room.phase >= 8 && selfEvidence ? { ...selfEvidence, revealed: Boolean(selfEvidenceRow?.revealed_at) } : undefined,
       hasSubmittedDeduction: deductionRows.results.some((row) => row.player_id === recipientId),
       submittedPhases: submissionRows.results
         .filter((row) => row.player_id === recipientId)
@@ -297,6 +282,8 @@ export async function roomSnapshot(db: D1Database, code: string, recipientId: st
         ? {
             events: timelineEvents,
             slots: timelineSlots,
+            secondarySlots,
+            answers: review ? Object.fromEntries(timelineAnswer) : undefined,
             placements: placementRows.results.map((row) => ({
               eventId: row.event_id,
               standardSlot: row.standard_slot,
@@ -320,6 +307,7 @@ export async function roomSnapshot(db: D1Database, code: string, recipientId: st
           }
         : undefined,
     truth: review ? truth : undefined,
+    solution: review ? correct.map((value, i) => ({ value, reason: reasons[i] })) : undefined,
     reviewRoles: review
       ? players.map((player) => {
           const evidenceMark = evidenceRows.results.some(
@@ -337,7 +325,7 @@ export async function roomSnapshot(db: D1Database, code: string, recipientId: st
             ...roles[player.role_index],
             marks,
             tasksTotal: 3,
-            ending: roles[player.role_index].endings[3 - marks],
+            ending: roles[player.role_index].endings[player.role_index === roles.findIndex(r => r.role === truth.murderer) ? Object.keys(outcomeTitles).indexOf(room.outcome ?? "") : 3 - marks],
           };
         })
       : undefined,

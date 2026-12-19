@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "./immersion.css";
 
 :root {
   --ink: #11100f;
@@ -3375,6 +3376,79 @@ footer > span {
   }
 }
 
+.setup-cover::before, .setup-cover::after, .mobile-evidence { display:none }
+.setup-shell { background:#0b1313 }
+.setup-cover h1 { max-width:none; font:600 clamp(2rem,4vw,3.5rem) var(--song) }
+.setup-cover p, .setup-cover .cover-kicker { color:#f9e7c7; font-size:.94rem; text-shadow:0 1px 5px #000 }
+.setup-heading h2 { font-size:clamp(1.65rem,3vw,2.65rem) }
+.setup-heading p, .join-form input, .setup-shell .primary-button { font-size:1rem }
+.setup-shell .primary-button { background:var(--gold); color:#151411; border-radius:5px }
+.setup-shell .primary-button.disabled-button { color:#cec9b9; background:#393d39 }
+.setup-shell :is(.text-button, .join-switch, .join-form label>span, .setup-note, .connection-banner, .seat small, .section-line span) { font-size:.875rem; color:#babeb3 }
+.setup-shell .seat, .setup-shell .seat>div { min-width:0; overflow-wrap:anywhere }
+.v2-game-shell .likeness { width:40px }
+.v2-game-shell p, .v2-game-shell li { color:#c4c7be; font-size:1rem; line-height:1.8; overflow-wrap:anywhere }
+.v2-game-shell .v2-clue-detail { color:#bbbfb5 }
+.v2-game-shell input, .v2-game-shell select { min-width:0; max-width:100%; font-size:1rem }
+.v2-game-shell select { background-color:#0e110f; padding-right:29px }
+.v2-game-shell button, .v2-game-shell label, .v2-game-shell .v2-timeline-table .head { font-size:.91rem }
+.v2-game-shell :is(small,.v2-player-list article small,.v2-waiting,.v2-gate-note,.v2-phase-title span,.v2-section-heading>strong,.v2-message-list article span,.v2-clue-card span) { font-size:.84rem; color:#a7aca3 }
+.v2-game-shell :is(.v2-player-list article strong,.v2-message-list article strong) {font-size:.94rem; overflow-wrap:anywhere}
+.v2-stage-actions { width:auto; padding:10px 0; color:inherit }
+.v2-public-board summary { cursor:pointer; margin-top:6px; color:var(--gold); font-size:.9rem }
+.v2-game-shell .v2-host-intro .eyebrow { font-size:.94rem; color:var(--gold) }
+.v2-game-shell .v2-game-header { background:#101a19f7 }
+.v2-game-shell .v2-role-book { z-index:99 }
+.v2-panel-stack, .v2-chat, .v2-chat-input, .v2-location-grid, .v2-action-card, .v2-player-list article>div { min-width:0; overflow-wrap:anywhere }
+@media(min-width:761px) {
+  .v2-roster,.v2-notebook { position:sticky; top:80px; max-height:calc(100dvh - 80px) }
+  .v2-timeline-table>div { grid-template-columns:minmax(100px,1.4fr) 1fr 1fr }
+}
+@media(min-width:761px) and (max-width:1180px) {
+  .v2-game-grid { grid-template-areas:"players stage" "clues stage"; grid-template-rows:auto 1fr }
+  .v2-roster,.v2-notebook { position:static; max-height:none }
+  .v2-roster { grid-area:players }
+  .v2-notebook { grid-area:clues; display:block; border-right:1px solid var(--fine) }
+  .v2-main-stage { grid-area:stage }
+}
+@media(max-width:760px) {
+  .setup-wrap .setup-cover { min-height:194px; padding:20px; margin-bottom:26px }
+  .setup-wrap { padding-top:8px }
+  .v2-game-shell .v2-game-header { grid-template-columns:1fr auto; gap:6px; padding:8px 12px }
+  .v2-phase-rail .v2-icon-action { display:flex }
+  .v2-header-actions { display:flex; grid-column:1/-1; justify-content:space-between }
+  .v2-header-actions button:first-child { display:flex }
+  .v2-game-header .v2-game-brand small { display:block; margin:0 }
+  .v2-game-shell .v2-mobile-tabs { top:96px }
+  .v2-game-shell .v2-stage-actions { width:auto; padding:9px 12px }
+  .v2-game-shell .v2-stage-actions button { padding:6px 9px }
+  .v2-game-shell .mobile-evidence { display:block }
+  .v2-roster .v2-public-board { display:none }
+  .v2-main-stage .v2-timeline-table>div { grid-template-columns:repeat(2,minmax(0,1fr)) }
+}
+.setup-shell .join-form .primary-button { margin-top:20px; width:100%; justify-content:center }
+.setup-shell .join-form label { display:block; margin-bottom:16px }
+.bench { padding:13px; border:1px solid #dcb57e4f; margin:12px 0; border-radius:5px; background:#d5b37509 }
+.bench summary { color:var(--gold); cursor:pointer; font-weight:500; line-height:1.7 }
+.bench summary svg { display:inline; margin-right:9px; vertical-align:middle }
+.bench label { display:block; margin-top:10px; color:var(--mist); font-size:.93rem }
+.bench input[type=range] { display:block; width:100%; accent-color:var(--gold); min-height:34px; padding:0; margin:0 }
+.dial-row { display:flex; justify-content:space-evenly; text-align:center; gap:8px }
+.dial-row output { display:block; font:500 1.4rem Georgia,serif; color:var(--gold); font-variant-numeric:tabular-nums }
+.dial { margin:4px auto 10px; position:relative; width:clamp(65px,7vw,100px); aspect-ratio:1; border-radius:50%; border:1px solid #ad895c; background:radial-gradient(closest-side,#1b2522 86%,transparent 87%),repeating-conic-gradient(#c7aa76 0 1.8deg,transparent 2deg 30deg) }
+.dial i,.dial b { position:absolute; width:3px; bottom:50%; left:calc(50% - 1px); height:28%; background:#e7c188; transform-origin:50% 100% }
+.dial b { height:40%; width:1.5px; background:#fff1d7 }
+.track { display:flex; align-items:center; flex-wrap:wrap; gap:10px; margin:14px 0 }
+.track>div { flex:1 1 135px }
+.track .outline { min-height:38px; font-size:.875rem; padding:8px 12px }
+.track small { color:var(--mist) }
+.wave { height:18px; background:linear-gradient(transparent 47%,#e6c2884d 50%,transparent 54%); position:relative }
+.wave i { position:absolute; top:0; bottom:0; background:repeating-linear-gradient(90deg,#ccad78 0 2px,transparent 2px 4px); clip-path:polygon(0 46%,15% 0,100% 55%,15% 100%) }
+@media(min-width:761px) and (max-height:800px) {
+  .marquee .billing { padding:36px 0 40px }
+  .marquee .reel { padding:16px 0 22px }
+  .marquee .reel h2 { margin-bottom:12px }
+}
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

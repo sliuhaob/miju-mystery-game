@@ -10,6 +10,8 @@ import {
   Vote,
 } from "lucide-react";
 import { useState } from "react";
+import { Forensics } from "../Forensics";
+import { caseId } from "../../game/library";
 import type { DeductionInput, TimelinePlacement } from "../../game/types";
 import type { useMultiplayerRoom } from "../../useMultiplayerRoom";
 
@@ -75,12 +77,13 @@ export function ClueBoard({ room }: { room: RoomController }) {
   const publicIds = new Set(room.snapshot?.publicClues?.map((clue) => clue.id));
   return (
     <section className="v2-clue-board">
+      <Forensics id={caseId(room.snapshot?.caseVersion)} known={[...publicIds,...own.map(c=>c.id)]} />
       <div className="v2-section-heading"><div><span className="eyebrow">MY NOTEBOOK</span><h2>我的线索簿</h2></div><strong>{own.length}/4</strong></div>
       {own.length ? own.map((clue) => (
         <article key={clue.id} className="v2-clue-card">
           <div><span>{clue.tag} · {clue.location}</span><strong>{clue.title}</strong></div>
           <p>{clue.text}</p><p className="v2-clue-detail">{clue.detail}</p>
-          <button onClick={() => room.shareClue(clue.id)} disabled={publicIds.has(clue.id)}>
+          <button onClick={() => room.shareClue(clue.id)} disabled={room.phase >= 11 || publicIds.has(clue.id)}>
             <Eye size={14} /> {publicIds.has(clue.id) ? "已公开" : "公开给全房间"}
           </button>
         </article>
@@ -96,7 +99,7 @@ export function PublicBoard({ room }: { room: RoomController }) {
     <section className="v2-public-board">
       <div className="v2-section-heading"><div><span className="eyebrow">SHARED EVIDENCE</span><h2>公共证据板</h2></div><strong>{clues.length + evidence.length}</strong></div>
       <div className="v2-public-grid">
-        {clues.map((clue) => <article key={clue.id}><Clock3 size={17} /><strong>{clue.title}</strong><p>{clue.text}</p></article>)}
+        {clues.map((clue) => <article key={clue.id}><Clock3 size={17} /><strong>{clue.title}</strong><p>{clue.text}</p><details><summary>查看细节</summary><p>{clue.detail}</p></details></article>)}
         {evidence.map((item) => <article key={item.id}><Fingerprint size={17} /><strong>{item.title}</strong><small>{item.playerName}公开</small><p>{item.text}</p></article>)}
       </div>
       {!clues.length && !evidence.length && <div className="v2-empty">线索由发现者主动公开后会出现在这里</div>}
@@ -115,29 +118,29 @@ function TimelineBoard({ room }: { room: RoomController }) {
       standardSlot: field === "standardSlot" ? value : current?.standardSlot ?? "",
       clockSlot: field === "clockSlot" ? value : current?.clockSlot ?? "",
     };
-    room.moveTimeline(next);
+    room.moveTimeline(next, field);
   }
   return (
     <section className="v2-timeline-board">
-      <div className="v2-section-heading"><div><span className="eyebrow">COLLABORATIVE BOARD</span><h2>双时间轴</h2></div><strong>{timeline.placements.length}/6</strong></div>
+      <div className="v2-section-heading"><div><span className="eyebrow">COLLABORATIVE BOARD</span><h2>现场还原</h2></div><strong>{timeline.placements.filter(p => p.standardSlot && p.clockSlot).length}/6</strong></div>
       <div className="v2-timeline-table">
-        <div className="head"><span>事件</span><span>标准时间</span><span>钟楼显示</span></div>
+        <div className="head"><span>事件</span><span>{room.story.axis[0]}</span><span>{room.story.axis[1]}</span></div>
         {timeline.events.map((event) => {
           const current = placements.get(event.id);
           return (
             <div key={event.id}>
               <strong>{event.label}</strong>
-              <select aria-label={`${event.label}的标准时间`} value={current?.standardSlot ?? ""} onChange={(e) => change(event.id, "standardSlot", e.target.value)}>
-                <option value="">未放置</option>{timeline.slots.map((slot) => <option key={slot}>{slot}</option>)}<option>23:03</option>
+              <select disabled={timeline.submitted} aria-label={event.label + room.story.axis[0]} value={current?.standardSlot ?? ""} onChange={(e) => change(event.id, "standardSlot", e.target.value)}>
+                <option value="">未放置</option>{timeline.slots.map((slot) => <option key={slot}>{slot}</option>)}
               </select>
-              <select aria-label={`${event.label}的钟楼时间`} value={current?.clockSlot ?? ""} onChange={(e) => change(event.id, "clockSlot", e.target.value)}>
-                <option value="">未放置</option>{["22:10", "22:18", "22:20", "22:21", "22:26", "22:40", "22:43"].map((slot) => <option key={slot}>{slot}</option>)}
+              <select disabled={timeline.submitted} aria-label={event.label + room.story.axis[1]} value={current?.clockSlot ?? ""} onChange={(e) => change(event.id, "clockSlot", e.target.value)}>
+                <option value="">未放置</option>{timeline.secondarySlots.map((slot) => <option key={slot}>{slot}</option>)}
               </select>
             </div>
           );
         })}
       </div>
-      <button className="v2-main-action" onClick={room.submitTimeline} disabled={timeline.submitted}>
+      <button className="v2-main-action" onClick={() => { if (window.confirm("提交后所有人都无法再修改时间线，确认已核对两栏？")) room.submitTimeline(); }} disabled={timeline.submitted || timeline.placements.filter(p => p.standardSlot && p.clockSlot).length !== timeline.events.length}>
         <Check size={16} /> {timeline.submitted ? "时间线已提交" : "提交共享时间线"}
       </button>
     </section>
@@ -176,9 +179,9 @@ function DeductionForm({ room }: { room: RoomController }) {
       <div className="v2-section-heading"><div><span className="eyebrow">SEALED ANSWER</span><h2>五项最终答案</h2></div><strong>{room.snapshot?.deductionsSubmitted ?? 0}/6 已封存</strong></div>
       <label>凶手<select value={answer.suspectPlayerId} onChange={(e) => setAnswer({ ...answer, suspectPlayerId: e.target.value })}><option value="">请选择</option>{room.players.map((p) => <option value={p.id} key={p.id}>{p.name}{p.role ? ` · ${p.role}` : ""}</option>)}</select></label>
       <label>凶器<select value={answer.weapon} onChange={(e) => setAnswer({ ...answer, weapon: e.target.value })}><option value="">请选择</option>{options.weapons.map((v) => <option key={v}>{v}</option>)}</select></label>
-      <label>密室出口<select value={answer.escapeMethod} onChange={(e) => setAnswer({ ...answer, escapeMethod: e.target.value })}><option value="">请选择</option>{options.escapes.map((v) => <option key={v}>{v}</option>)}</select></label>
+      <label>{room.story.escape}<select value={answer.escapeMethod} onChange={(e) => setAnswer({ ...answer, escapeMethod: e.target.value })}><option value="">请选择</option>{options.escapes.map((v) => <option key={v}>{v}</option>)}</select></label>
       <label>真正案发时间<select value={answer.deathTime} onChange={(e) => setAnswer({ ...answer, deathTime: e.target.value })}><option value="">请选择</option>{options.deathTimes.map((v) => <option key={v}>{v}</option>)}</select></label>
-      <label>匿名信作者<select value={answer.letterAuthorPlayerId} onChange={(e) => setAnswer({ ...answer, letterAuthorPlayerId: e.target.value })}><option value="">请选择</option>{room.players.map((p) => <option value={p.id} key={p.id}>{p.name}{p.role ? ` · ${p.role}` : ""}</option>)}</select></label>
+      <label>{room.story.fifth}<select value={answer.letterAuthorPlayerId} onChange={(e) => setAnswer({ ...answer, letterAuthorPlayerId: e.target.value })}><option value="">请选择</option>{room.players.map((p) => <option value={p.id} key={p.id}>{p.name}{p.role ? ` · ${p.role}` : ""}</option>)}</select></label>
       <button
         className="v2-main-action"
         disabled={!complete || submitted}
@@ -200,6 +203,17 @@ function ReviewBoard({ room }: { room: RoomController }) {
       <h1>{result.outcomeTitle}</h1><p className="lead">{result.summary}</p>
       <div className="v2-verdict"><strong>真凶：{truth.murderer}</strong><span>{truth.summary}</span></div>
       <h2>票型</h2><div className="v2-votes">{room.snapshot?.voteResults?.map((item) => <div key={item.targetId}><span>{item.name} · {item.role}</span><strong>{item.votes} 票</strong></div>)}</div>
+      <h2>五项判断</h2>
+      {room.snapshot?.solution?.map((item, i) => <details className="thread" key={i}>
+        <summary>{["凶手","凶器",room.story.escape,"案发时间",room.story.fifth][i]} · {item.value}</summary><p>{item.reason}</p>
+      </details>)}
+      <h2>时间记录</h2>
+      {room.snapshot?.timeline?.events.map(event => {
+        const expected = room.snapshot?.timeline?.answers?.[event.id];
+        const choice = room.snapshot?.timeline?.placements.find(p => p.eventId === event.id);
+        return <p key={event.id}>{event.label} · {expected?.standardSlot} / {expected?.clockSlot}
+          <small>　{!choice ? "未填写" : expected?.standardSlot === choice.standardSlot && expected?.clockSlot === choice.clockSlot ? "✓ 已还原" : "你们填写了 " + choice.standardSlot + " / " + choice.clockSlot}</small></p>;
+      })}
       <h2>完整还原</h2><ol>{truth.reconstruction.map((item) => <li key={item}>{item}</li>)}</ol>
       <div className="proof-grid">{truth.proof.map((item) => <p key={item}>{item}</p>)}</div>
       <h2>个人结局</h2><div className="v2-ending-grid">{room.snapshot?.reviewRoles?.map((item) => <article key={item.playerId}><strong>{item.playerName} · {item.role}</strong><p>{item.ending} · {item.marks}/{item.tasksTotal} 枚个人印记</p><small>{item.secret}</small></article>)}</div>
@@ -214,7 +228,7 @@ export function StagePanel({ room, onOpenRoleBook }: { room: RoomController; onO
   if (phase === 2 || phase === 9) return <TurnPanel room={room} />;
   if (phase === 3 || phase === 6) return <SearchPanel room={room} />;
   if (phase === 4) return <div className="v2-panel-stack"><section className="v2-action-card"><ShieldQuestion size={25} /><div><h2>第一轮质询</h2><p>至少公开四条线索；每个人完成一次提问或回应后点击确认。</p></div><button onClick={room.completeQuestion} disabled={room.self?.submittedPhases?.some((item) => item.phase === 4 && item.kind === "questioned")}><Check size={16} /> 我已完成质询</button></section><PublicBoard room={room} /></div>;
-  if (phase === 5) return <ConfirmPanel room={room} title="断电后的第二幕" text="打开角色本阅读新记忆，并把茶杯初检与枪伤事实分开。" />;
+  if (phase === 5) return <ConfirmPanel room={room} title="阅读第二幕" text={room.story.phases[5].text} />;
   if (phase === 7) return <TimelineBoard room={room} />;
   if (phase === 8) return <SecretPanel room={room} />;
   if (phase === 10) return <DeductionForm room={room} />;

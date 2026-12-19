@@ -26,6 +26,10 @@ test("GitHub Pages build contains no private story answers", async () => {
     "茶中的药是你放的",
     "许雾生在标准时间 22:40 射杀周敬潮",
     "陆青禾验尸补页",
+    "你杀了洪铎",
+    "合页上的山茶能和制片人胸针拼合",
+    "红票是你寄的",
+    "程岚在 20:08 用铜质奖杯杀害洪铎",
   ];
 
   for (const secret of forbiddenClientText) {
@@ -34,5 +38,6 @@ test("GitHub Pages build contains no private story answers", async () => {
 
   assert.match(serverBuild, /你就是杀死周敬潮的人/);
   assert.match(serverBuild, /断裂的击针簧/);
+  assert.match(serverBuild, /你杀了洪铎/);
   assert.match(serverBuild, /许雾生在标准时间 22:40 射杀周敬潮/);
 });

@@ -30,11 +30,8 @@ test("server-renders the mystery game landing page", async () => {
 
   const html = await response.text();
   assert.match(html, /<html lang="zh-CN">/i);
-  assert.match(html, /<title>雾港来信｜固定六人完整在线剧本杀<\/title>/i);
-  assert.match(html, /今晚，<em>谁<\/em>在说谎/);
-  assert.match(html, /固定六人/);
-  assert.match(html, /今晚，只讲好一个故事/);
-  assert.match(html, /创建房间/);
+  assert.match(html, /<title>谜局｜雾港来信与雪夜终幕 · 单人推理和六人剧本杀<\/title>/i);
+  for (const label of ["雾港来信", "雪夜终幕", "单人入局", "六人开房", "加入房间", "林晚钟"]) assert.ok(html.includes(label));
 });
 
 test("includes a private six-player server-backed case", async () => {
@@ -76,7 +73,7 @@ test("includes a private six-player server-backed case", async () => {
   assert.match(page, /复制邀请链接/);
   assert.match(page, /关闭标签页后仍可恢复/);
   assert.match(page, /两小时完整流程/);
-  assert.match(page, /18/);
+  assert.match(page, /SoloGame/);
   assert.equal((story.match(/roleDescription: "/g) ?? []).length, 6);
   assert.equal((story.match(/background:/g) ?? []).length, 6);
   assert.equal((story.match(/forcedDisclosure:/g) ?? []).length, 6);
